@@ -95,6 +95,53 @@ local function newNonce()
 end
 local NONCE = newNonce()
 
+--------------------------------------------------------------------------------
+-- Saved key (device cache)
+--------------------------------------------------------------------------------
+-- A valid key is written to disk together with the expiry the server returned, so the window only shows
+-- up when there is no key at all or the stored key has really expired. A lifetime key (expiry 0) is never
+-- asked for again. The saved key is still validated on every run, so a revoked or expired key falls back
+-- to the window with the key already filled in.
+local CACHE_FILE = "VXNQR_key.txt"
+local PREFILL = ""
+
+local function fileSupported()
+	return type(readfile) == "function" and type(writefile) == "function"
+end
+
+local function readCache()
+	if not fileSupported() then return nil end
+	local ok, text = pcall(function()
+		if type(isfile) == "function" then
+			local okIs, is = pcall(isfile, CACHE_FILE)
+			if not okIs or not is then return nil end
+		end
+		return readfile(CACHE_FILE)
+	end)
+	if not ok or type(text) ~= "string" then return nil end
+	local key, expiry = text:match("([^%s|]+)|(%d+)")
+	if type(key) ~= "string" or not key:match("^VXNQR%-") then return nil end
+	return { key = key, expiry = tonumber(expiry) or 0 }
+end
+
+local function saveCache(key, expiry)
+	if not fileSupported() or type(key) ~= "string" or key == "" then return end
+	pcall(writefile, CACHE_FILE, key .. "|" .. tostring(expiry or 0))
+end
+
+local function clearCache()
+	if type(delfile) == "function" then
+		pcall(delfile, CACHE_FILE)
+		return
+	end
+	if fileSupported() then pcall(writefile, CACHE_FILE, "") end
+end
+
+local function expiryOf(data)
+	if type(data) ~= "table" then return 0 end
+	return tonumber(data.expires) or tonumber(data.expiresAt) or 0
+end
+
 local STATE, LICENSE, STATUS = "none", "", ""
 local keyWindow, keyGui, KEY_UI = nil, nil, {}
 
@@ -265,7 +312,7 @@ local function bootBody()
 			Players = Players, RunService = RunService, UserInputService = UserInputService,
 			Workspace = Workspace, Lighting = Lighting, HttpService = HttpService,
 			VirtualUser = VirtualUser, Player = LocalPlayer, CAP = CAP,
-			Library = UI.Library, notify = notify, T = T, O = O,
+			Library = UI.Library, libUrl = LIB_URL, notify = notify, T = T, O = O,
 			copyLink = copyLink, createKeyWindow = openKeyWindow, clearLicense = clearLicense,
 			license = LICENSE, api = API, install = INSTALL_URL, panel = PANEL, discord = DISCORD_URL,
 		}
@@ -315,6 +362,7 @@ local function submitKey()
 		local ok, data = checkLicense(key)
 		if ok then
 			STATE, LICENSE = "unlocked", key
+			saveCache(key, expiryOf(data))
 			setStatus("License valid, loading the script.")
 			bootBody()
 		else
@@ -456,7 +504,7 @@ local function plainWindow()
 	box.Font = Enum.Font.Gotham
 	box.TextSize = 13
 	box.TextColor3 = C.text
-	box.Text = ""
+	box.Text = PREFILL
 	box.PlaceholderText = "VXNQR-..."
 	box.PlaceholderColor3 = Color3.fromRGB(115, 115, 115)
 	box.TextXAlignment = Enum.TextXAlignment.Left
@@ -555,10 +603,34 @@ openKeyWindow = plainWindow
 --------------------------------------------------------------------------------
 local function start()
 	task.spawn(loadLibrary)
-	if LICENSE ~= "" then
-		bootBody()
+
+	-- Saved key: validate it quietly and go straight to the script. Only a dead key falls back to the
+	-- window, and then the key is already in the box so the user just pastes a new one.
+	local cached = readCache()
+	local now = os.time() * 1000
+	if cached and (cached.expiry == 0 or cached.expiry > now) then
+		LICENSE = cached.key
+		task.spawn(function()
+			local ok, data = checkLicense(cached.key)
+			if ok then
+				saveCache(cached.key, expiryOf(data))
+				bootBody()
+				return
+			end
+			local reason = type(data) == "string" and data or "invalid key"
+			clearCache()
+			PREFILL = cached.key
+			local okW, err = pcall(plainWindow)
+			if not okW then
+				log("Key window failed: " .. tostring(err))
+				return
+			end
+			setStatus("Saved key is no longer valid (" .. reason .. ").\nPaste a new key and press Check key.")
+		end)
 		return
 	end
+	if cached then clearCache() end
+
 	local ok, err = pcall(plainWindow)
 	if not ok then log("Key window failed: " .. tostring(err)) end
 end
