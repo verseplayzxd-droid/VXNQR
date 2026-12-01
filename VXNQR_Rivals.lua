@@ -52,9 +52,12 @@ end
 -- running. The script body only continues on a valid license.
 local LIB_URL = "https://raw.githubusercontent.com/deividcomsono/Obsidian/refs/heads/main/Library.lua"
 local t0 = os.clock()
-library = loadstring(game:HttpGet(LIB_URL))()
-library.NotifyOnError = true
-local Library = library
+local okLib, Library = pcall(function() return loadstring(game:HttpGet(LIB_URL))() end)
+if not okLib or type(Library) ~= "table" then
+	warn("[VXNQR] Could not load the Obsidian UI library: " .. tostring(Library))
+	return
+end
+Library.NotifyOnError = true
 print(("[VXNQR] Obsidian UI loaded in %.2f s"):format(os.clock() - t0))
 
 local function T(idx) local t = Library.Toggles[idx]; return t ~= nil and t.Value == true end
@@ -80,9 +83,9 @@ end
 --------------------------------------------------------------------------------
 -- Key system
 --------------------------------------------------------------------------------
--- Flow: license valid -> everything runs. No license -> a random Get-Key link is copied to the
--- clipboard (Step 1 / Step 2 gateway page), the user pastes it in a browser, the page hands back a
--- 24 hour key, and the loader is re-run with refresh=true bound to the same args.
+-- Flow: license valid -> everything runs. No license -> the dashboard link is copied to the
+-- clipboard (Step 1 / Step 2 page), the user pastes it in a browser, the page hands back a 24 hour
+-- key, and the body loads from the Worker in chunks.
 --
 -- Backend contract (the Cloudflare Worker in worker.mjs answers it):
 --   POST <API>/api/validate   header: Authorization: Bearer <KEY>
@@ -90,14 +93,16 @@ end
 --     -> {"ok":true,"nonce":"<same nonce>","expires":<ms>} on a valid license
 --     -> {"ok":false,"reason":"..."} when it is not valid
 --   The nonce is random per run and must come back unchanged, so a recorded response is useless.
---   GET <API>/api/body?part=<n>   -> one chunk of the real tool body (loader stub + fallback).
+--   GET <API>/api/body?part=<n>   -> one chunk of the real tool body (part=0 gives the count).
 -- Nothing is registered until a license is valid: a copied file with the license block stripped
 -- loads the UI and stops, it never installs a hook or a render step.
 
 local API = "https://vxnqr-keys.sub2unlock.workers.dev"   -- key server (Cloudflare Worker + D1)
 local PANEL = "https://vxnqr-keys.sub2unlock.workers.dev"  -- dashboard: signup, Step 1, Step 2, key
 local DISCORD_URL = "https://discord.gg/993fkPEpTU"
-local INSTALL_URL = "https://raw.githubusercontent.com/verseplayzxd-droid/VXNQR/main/VXNQR_Rivals.lua"  -- the public loader
+local PUBLIC_URL = "https://raw.githubusercontent.com/verseplayzxd-droid/VXNQR/main/VXNQR_Rivals.lua"
+local FALLBACK_URL = "https://raw.githubusercontent.com/verseplayzxd-droid/VXNQR/refs/heads/main/VXNQR_Rivals.lua"
+local INSTALL_URL = FALLBACK_URL
 
 local STATE, LICENSE, STATUS = "none", "", ""
 local keyWindow, keyToast, KEY_UI = nil, nil, {}
@@ -178,7 +183,7 @@ local function checkLicense(key)
 		if not ok or type(res) ~= "table" then return false, "network error" end
 		body, status = res.Body, res.StatusCode
 	else
-		local q = ("%s/api/validate?key=%s&nonce=%s&hwid=%s&user=%s"):format(url, HttpService:UrlEncode(key),
+		local q = ("%s?key=%s&nonce=%s&hwid=%s&user=%s"):format(url, HttpService:UrlEncode(key),
 			NONCE, HttpService:UrlEncode(HWID), tostring(LocalPlayer.UserId))
 		local ok, res = pcall(function() return game:HttpGet(q) end)
 		if not ok or type(res) ~= "string" then return false, "network error" end
@@ -230,7 +235,7 @@ local function requestLink()
 		end
 		local copied = copyLink(link)
 		if not copied and KEY_UI.linkCopy then copied = copyField(KEY_UI.linkCopy, link) end
-		showSteps(link, copied, type(link) == "string" and link:find("/step2", 1, true) ~= nil)
+		showSteps(link, copied, link:find("/step2", 1, true) ~= nil)
 	end)
 end
 
@@ -250,7 +255,7 @@ local function submitKey()
 			LICENSE = key
 			local loaded = pcall(function() loadstring(game:HttpGet(INSTALL_URL))() end)
 			if not loaded then
-				Library:Notify({ Title = "License", Description = "Key is valid but the tool body did not come through. Press Refresh this script.", Time = 8 })
+				notify("License", "Key is valid but the tool body did not come through. Press Refresh this script.")
 			end
 		else
 			local reason = type(data) == "string" and data or "invalid key"
@@ -262,25 +267,51 @@ end
 --------------------------------------------------------------------------------
 -- License key window
 --------------------------------------------------------------------------------
+-- Obsidian's window object has AddLabel / AddInput / AddButton / AddButtonRow / AddDivider / AddToggle.
+-- Nothing here is called on Library itself: Library only creates the window.
 function createKeyWindow()
 	if keyWindow or type(Library) ~= "table" then return end
 	-- One nonce per run, made before the body is requested.
 	NONCE = newNonce()
-	local Win = Library:CreateWindow({
-		Title = "VXNQR | Key",
-		Footer = "24 hour key | Get Key opens the key page",
-		Center = true,
-		AutoShow = true,
-		ShowIcon = true,
-	})
+	local Win
+	local okWin, winErr = pcall(function()
+		Win = Library:CreateWindow({
+			Title = "VXNQR | Key",
+			Footer = "24 hour key | Get Key opens the key page",
+			Center = true,
+			AutoShow = true,
+			ShowIcon = true,
+		})
+	end)
+	if not okWin or not Win then
+		warn("[VXNQR] Could not create the key window: " .. tostring(winErr))
+		return
+	end
+	keyWindow = Win
 
-	Win:AddLabel({ Text = "Enter your key", DoesWrap = true })
+	-- AddLabel returns the label object in some Obsidian builds and nothing in others, so the object is
+	-- kept only when it came back. The groupbox-free window only exposes these methods when the library
+	-- build supports them, which is why each call is guarded.
+	local label = {} do
+		local isOk = pcall(function() return Win.AddLabel end)
+		label.add = isOk
+	end
+
+	local function addLabel(text)
+		if label.add then
+			local okCall, obj = pcall(Win.AddLabel, Win, { Text = text, DoesWrap = true })
+			if okCall then return obj end
+		end
+		return nil
+	end
+
+	addLabel("Enter your key")
 	KEY_UI.input = Win:AddInput("KeyInput", {
 		Text = "",
 		Default = LICENSE ~= "" and LICENSE or "",
 		Placeholder = "VXNQR-...",
 	})
-	KEY_UI.status = Win:AddLabel({ Text = "Enter your key above, then check it.", DoesWrap = true })
+	KEY_UI.status = addLabel("Enter your key above, then check it.")
 	Win:AddButton({ Text = "Check key", Func = submitKey })
 	Win:AddDivider()
 	Win:AddButtonRow(
@@ -303,15 +334,14 @@ function createKeyWindow()
 			loadstring(game:HttpGet(INSTALL_URL))()
 		end },
 		{ Text = "Get a new link", Func = function() STATE = "none"; openDashboard(); requestLink() end })
-	if STATUS ~= "" then KEY_UI.status:SetText(STATUS) end
+	if STATUS ~= "" and KEY_UI.status then KEY_UI.status:SetText(STATUS) end
 
-	keyWindow = Win
 	keyToast = Library:CreateToast({
 		Title = "VXNQR loads with no license key",
 		Description = "Copy the key page link, sign up, finish Step 1 and Step 2, then paste the 24 hour key and press Check key.",
 		Time = 8,
 		Buttons = { { Title = "Open key window", Callback = function()
-			keyToast:Close()
+			pcall(function() keyToast:Close() end)
 			createKeyWindow()
 		end } },
 	})
@@ -321,11 +351,14 @@ end
 local function runBody()
 	if LICENSE == "" then
 		if wantRefresh() then
-			Library:Notify({ Title = "VXNQR", Description = "No license yet. Press Get Key, finish both steps, then paste the 24 hour key.", Time = 8 })
+			notify("VXNQR", "No license yet. Press Get Key, finish both steps, then paste the 24 hour key.")
 		end
 		task.defer(function()
 			task.wait(0.3)
-			if not keyWindow then createKeyWindow() end
+			if not keyWindow then
+				local ok, err = pcall(createKeyWindow)
+				if not ok then warn("[VXNQR] Key window failed: " .. tostring(err)) end
+			end
 		end)
 		return
 	end
@@ -367,4 +400,3 @@ local function runBody()
 end
 
 runBody()
-
