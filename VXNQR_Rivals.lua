@@ -102,7 +102,7 @@ local INSTALL_URL = "https://raw.githubusercontent.com/verseplayzxd-droid/VXNQR/
 local STATE, LICENSE, STATUS = "none", "", ""
 local keyWindow, keyToast, KEY_UI = nil, nil, {}
 
-local function argsLog()
+local function argsLog(...)
 	local a = table.concat(({ ... }), " ")
 	return a ~= "" and ("?" .. a) or ""
 end
@@ -330,6 +330,41 @@ local function runBody()
 		return
 	end
 	notify("VXNQR", "License accepted, loading the script.")
+
+	-- Pulls the split body from the Worker and runs it. The chunk count comes from part=0.
+	task.spawn(function()
+		local count = 4
+		local okCount, raw = pcall(function() return game:HttpGet(API .. "/api/body?part=0") end)
+		if okCount then count = tonumber(tostring(raw):gsub("%D", "")) or 4 end
+		count = math.clamp(count, 1, 64)
+		BODY_PARTS = count
+
+		local parts, broken = {}, nil
+		for i = 1, count do
+			local ok, chunk = pcall(function() return game:HttpGet(API .. "/api/body?part=" .. i) end)
+			if not ok or type(chunk) ~= "string" or #chunk < 40 then
+				broken = i
+				break
+			end
+			parts[i] = chunk
+		end
+
+		if broken then
+			notify("VXNQR", ("Body chunk %d missing, running the public copy."):format(broken))
+			local ok, err = pcall(function() return loadstring(game:HttpGet(INSTALL_URL))() end)
+			if not ok then notify("VXNQR", "Public copy failed too: " .. tostring(err)) end
+			return
+		end
+
+		local fn, err = loadstring(table.concat(parts))
+		if type(fn) ~= "function" then
+			notify("VXNQR", "Body did not compile: " .. tostring(err))
+			return
+		end
+		local ok, runErr = pcall(fn)
+		if not ok then notify("VXNQR", "Body error: " .. tostring(runErr)) end
+	end)
 end
 
 runBody()
+
