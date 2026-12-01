@@ -1,49 +1,17 @@
 -- VXNQR_Rivals.lua
--- Luau, client-side, executor required. NOT run here.
--- Universal FPS toolkit used on Rivals: ESP, aim assist, silent aim, triggerbot, hitbox expander,
--- movement and misc. UI: Obsidian (github.com/deividcomsono/Obsidian). Menu key: RightShift.
---
--- No Rivals-specific offsets, remotes or object names are used or assumed. The techniques are the generic ones
--- (Player.Character, WorldToViewportPoint, Workspace:Raycast hook, simulated mouse). Whether Rivals' own guns
--- go through those paths is exactly what the Combat > Diagnostics group measures for you.
+-- Loader for the VXNQR Rivals toolkit. Luau, client-side, executor required. NOT run here.
+-- This file is the only thing on GitHub: it opens a key window, validates the 24 hour key against the
+-- Worker, and only then pulls the split, obfuscated tool body from the Worker and runs it.
+-- Nothing is registered before the license is valid: a copied file with the license block stripped
+-- loads the window and stops, it never installs a hook or a render step.
 
-local Players            = game:GetService("Players")
-local RunService         = game:GetService("RunService")
-local UserInputService   = game:GetService("UserInputService")
-local Workspace          = game:GetService("Workspace")
-local Lighting           = game:GetService("Lighting")
-local HttpService        = game:GetService("HttpService")
-local VirtualUser        = game:GetService("VirtualUser")
-local okVIM, VIM         = pcall(game.GetService, game, "VirtualInputManager")
-if not okVIM then VIM = nil end
+local Players          = game:GetService("Players")
+local HttpService      = game:GetService("HttpService")
 
 local env = (getgenv and getgenv()) or _G
 if env.__VXNQR_RIVALS_UNLOAD then pcall(env.__VXNQR_RIVALS_UNLOAD) end
-for _, name in ipairs({ "VXNQR_Aim", "VXNQR_AimApply", "VXNQR_ESP", "VXNQR_FOV" }) do
-	pcall(function() RunService:UnbindFromRenderStep(name) end)
-end
 
 local LocalPlayer = Players.LocalPlayer
-
---------------------------------------------------------------------------------
--- Executor capabilities
---------------------------------------------------------------------------------
-local CAP = {
-	hooks   = type(hookmetamethod) == "function" and type(getnamecallmethod) == "function" and type(checkcaller) == "function",
-	drawing = type(Drawing) == "table" and type(Drawing.new) == "function",
-	click   = type(mouse1press) == "function" and type(mouse1release) == "function",
-	moveRel = type(mousemoverel) == "function",
-	files   = type(writefile) == "function" and type(readfile) == "function" and type(isfile) == "function",
-}
-CAP.fire = CAP.click or VIM ~= nil
-
-local alive = true
-local connections, cleanups = {}, {}
-local function connect(signal, fn)
-	local c = signal:Connect(fn)
-	connections[#connections + 1] = c
-	return c
-end
 
 --------------------------------------------------------------------------------
 -- UI library (Obsidian)
@@ -57,55 +25,35 @@ if not okLib or type(Library) ~= "table" then
 	warn("[VXNQR] Could not load the Obsidian UI library: " .. tostring(Library))
 	return
 end
-Library.NotifyOnError = true
 print(("[VXNQR] Obsidian UI loaded in %.2f s"):format(os.clock() - t0))
+Library.NotifyOnError = true
 
 local function T(idx) local t = Library.Toggles[idx]; return t ~= nil and t.Value == true end
 local function O(idx) local o = Library.Options[idx]; if o then return o.Value end end
-local function notify(title, text) Library:Notify({ Title = title, Description = text, Time = 5 }) end
-
--- Reads the aim/silent/trigger keys directly from UserInputService instead of the KeyPicker's own
--- GetState(), because a KeyPicker can miss a click the game itself marks "processed" (for example
--- Rivals using right-click for ADS). Mouse buttons are polled live; everything else falls back to the
--- KeyPicker's own Enum.KeyCode / Enum.UserInputType value.
-local MOUSE_KEYS = { MB1 = Enum.UserInputType.MouseButton1, MB2 = Enum.UserInputType.MouseButton2,
-	MB3 = Enum.UserInputType.MouseButton3 }
-local function keyDown(idx)
-	local o = Library.Options[idx]
-	if not o then return false end
-	local key = o.Value
-	local mouseType = MOUSE_KEYS[tostring(key)]
-	if mouseType then return UserInputService:IsMouseButtonPressed(mouseType) end
-	if typeof(key) == "EnumItem" and key.EnumType == Enum.KeyCode then return UserInputService:IsKeyDown(key) end
-	return o:GetState() == true
-end
+local function notify(title, text) pcall(function() Library:Notify({ Title = title, Description = text, Time = 5 }) end) end
 
 --------------------------------------------------------------------------------
 -- Key system
 --------------------------------------------------------------------------------
--- Flow: license valid -> everything runs. No license -> the dashboard link is copied to the
--- clipboard (Step 1 / Step 2 page), the user pastes it in a browser, the page hands back a 24 hour
--- key, and the body loads from the Worker in chunks.
+-- Flow: license valid -> everything runs. No license -> the dashboard link is copied to the clipboard
+-- (signup, Step 1, Step 2 page), the user pastes it in a browser, the page hands back a 24 hour key,
+-- and the loader is re-run with refresh=true bound to the same args.
 --
--- Backend contract (the Cloudflare Worker in worker.mjs answers it):
+-- Backend contract (the Cloudflare Worker answers it):
 --   POST <API>/api/validate   header: Authorization: Bearer <KEY>
 --     body: {"nonce":"...","hwid":"...","user":"..."}
 --     -> {"ok":true,"nonce":"<same nonce>","expires":<ms>} on a valid license
 --     -> {"ok":false,"reason":"..."} when it is not valid
 --   The nonce is random per run and must come back unchanged, so a recorded response is useless.
---   GET <API>/api/body?part=<n>   -> one chunk of the real tool body (part=0 gives the count).
--- Nothing is registered until a license is valid: a copied file with the license block stripped
--- loads the UI and stops, it never installs a hook or a render step.
+--   GET <API>/api/body?part=<n>   -> one chunk of the real tool body (part=0 answers the chunk count).
 
 local API = "https://vxnqr-keys.sub2unlock.workers.dev"   -- key server (Cloudflare Worker + D1)
 local PANEL = "https://vxnqr-keys.sub2unlock.workers.dev"  -- dashboard: signup, Step 1, Step 2, key
 local DISCORD_URL = "https://discord.gg/993fkPEpTU"
-local PUBLIC_URL = "https://raw.githubusercontent.com/verseplayzxd-droid/VXNQR/main/VXNQR_Rivals.lua"
-local FALLBACK_URL = "https://raw.githubusercontent.com/verseplayzxd-droid/VXNQR/refs/heads/main/VXNQR_Rivals.lua"
-local INSTALL_URL = FALLBACK_URL
+local INSTALL_URL = "https://raw.githubusercontent.com/verseplayzxd-droid/VXNQR/main/VXNQR_Rivals.lua"
 
 local STATE, LICENSE, STATUS = "none", "", ""
-local keyWindow, keyToast, KEY_UI = nil, nil, {}
+local keyWindow, keyToast, KEY_UI = nil, nil {}
 
 local function argsLog(...)
 	local a = table.concat(({ ... }), " ")
@@ -130,10 +78,6 @@ end
 
 local HWID = hwid()
 
-local function clearLicense()
-	LICENSE = ""
-end
-
 -- The key is validated once per run and kept only in this process. No disk file, so a copied file
 -- carries nothing with it.
 local NONCE = ""
@@ -157,16 +101,6 @@ local function copyLink(link)
 	return true
 end
 
--- Selects a field and copies it; only used when the executor has no setclipboard.
-local function copyField(field, text)
-	if not field then return end
-	pcall(function() field:Set(text) end)
-	if type(getclipboard) == "function" and type(setclipboard) == "function" then
-		if copyLink(text) then return true end
-	end
-	return false
-end
-
 -- POSTs key + per-run nonce to the Worker. The answer must echo the nonce and say ok, so a replayed
 -- or cached response is rejected. Falls back to the query form when the executor has no request().
 local function checkLicense(key)
@@ -183,7 +117,7 @@ local function checkLicense(key)
 		if not ok or type(res) ~= "table" then return false, "network error" end
 		body, status = res.Body, res.StatusCode
 	else
-		local q = ("%s?key=%s&nonce=%s&hwid=%s&user=%s"):format(url, HttpService:UrlEncode(key),
+		local q = ("%s/api/validate?key=%s&nonce=%s&hwid=%s&user=%s"):format(url, HttpService:UrlEncode(key),
 			NONCE, HttpService:UrlEncode(HWID), tostring(LocalPlayer.UserId))
 		local ok, res = pcall(function() return game:HttpGet(q) end)
 		if not ok or type(res) ~= "string" then return false, "network error" end
@@ -197,13 +131,17 @@ local function checkLicense(key)
 	return true, data
 end
 
-local function showSteps(link, copied, refresh)
-	STATUS = (copied and "Link copied to the clipboard." or "Copy the link from the box below.") .. "\n"
+local function setStatus(text)
+	STATUS = text
+	if KEY_UI.status then pcall(function() KEY_UI.status:SetText(text) end) end
+end
+
+local function showSteps(copied, refresh)
+	setStatus((copied and "Link copied to the clipboard." or "Copy the link from the box above.") .. "\n"
 		.. "1. Open the dashboard link in a browser (any device) and log in.\n"
 		.. "2. On the dashboard finish Step 1, then Step 2.\n"
 		.. "3. The 24 hour key appears there: copy it, paste it in the box above and press Check key.\n"
-		.. (refresh and "The key is tied to your account." or "")
-	if KEY_UI.status then KEY_UI.status:SetText(STATUS) end
+		.. (refresh and "The key is tied to your account." or ""))
 end
 
 -- Opens the dashboard in the default browser (Roblox's own runner supports launchbrowser).
@@ -218,7 +156,7 @@ end
 local function requestLink()
 	if STATE == "working" then return end
 	STATE = "working"
-	if KEY_UI.status then KEY_UI.status:SetText("Requesting a link...") end
+	setStatus("Requesting a link...")
 	task.spawn(function()
 		local url = ("%s/api/link?hwid=%s&user=%s"):format(API, HttpService:UrlEncode(HWID), tostring(LocalPlayer.UserId))
 		local ok, body = pcall(function() return game:HttpGet(url) end)
@@ -229,37 +167,39 @@ local function requestLink()
 		end
 		STATE = "none"
 		if type(link) ~= "string" then
-			STATUS = "Could not reach the key server. Try again."
-			if KEY_UI.status then KEY_UI.status:SetText(STATUS) end
+			setStatus("Could not reach the key server. Try again.")
 			return
 		end
 		local copied = copyLink(link)
-		if not copied and KEY_UI.linkCopy then copied = copyField(KEY_UI.linkCopy, link) end
-		showSteps(link, copied, link:find("/step2", 1, true) ~= nil)
+		if not copied and KEY_UI.linkCopy then pcall(function() KEY_UI.linkCopy:Set(link) end) end
+		showSteps(copied, false)
 	end)
 end
 
 local function submitKey()
-	local field = KEY_UI.input
-	local key = field and (field.Value or "") or ""
+	local key = ""
+	if KEY_UI.input then
+		local ok, v = pcall(function() return KEY_UI.input:Get() end)
+		if ok and type(v) == "string" then key = v end
+	end
 	key = key:gsub("%s+", "")
 	if key == "" then
-		if KEY_UI.status then KEY_UI.status:SetText("Paste the key first.") end
+		setStatus("Paste the key first.")
 		return
 	end
-	if KEY_UI.status then KEY_UI.status:SetText("Checking the key...") end
+	setStatus("Checking the key...")
 	task.spawn(function()
 		local ok, data = checkLicense(key)
 		if ok then
-			STATE, STATUS = "unlocked", "License valid, reloading the script."
-			LICENSE = key
+			STATE, LICENSE = "unlocked", key
+			setStatus("License valid, loading the script.")
 			local loaded = pcall(function() loadstring(game:HttpGet(INSTALL_URL))() end)
 			if not loaded then
 				notify("License", "Key is valid but the tool body did not come through. Press Refresh this script.")
 			end
 		else
 			local reason = type(data) == "string" and data or "invalid key"
-			if KEY_UI.status then KEY_UI.status:SetText("Key rejected: " .. reason .. "\nGet a new one.") end
+			setStatus("Key rejected: " .. reason .. "\nGet a new one.")
 		end
 	end)
 end
@@ -267,44 +207,36 @@ end
 --------------------------------------------------------------------------------
 -- License key window
 --------------------------------------------------------------------------------
--- Obsidian's window object has AddLabel / AddInput / AddButton / AddButtonRow / AddDivider / AddToggle.
--- Nothing here is called on Library itself: Library only creates the window.
+-- Obsidian: Library:CreateWindow -> Win:AddTab -> Tab:AddLeftGroupbox / AddRightGroupbox ->
+-- Groupbox:AddLabel / AddInput / AddButton / AddButtonRow / AddDivider.
+-- NEVER AddLabel on the window or on Library itself; that is what left the window empty.
 function createKeyWindow()
 	if keyWindow or type(Library) ~= "table" then return end
-	-- One nonce per run, made before the body is requested.
 	NONCE = newNonce()
-	local Win
-	local okWin, winErr = pcall(function()
-		Win = Library:CreateWindow({
-			Title = "VXNQR | Key",
-			Footer = "24 hour key | Get Key opens the key page",
-			Center = true,
-			AutoShow = true,
-			ShowIcon = true,
-		})
-	end)
-	if not okWin or not Win then
-		warn("[VXNQR] Could not create the key window: " .. tostring(winErr))
-		return
-	end
+
+	local Win = Library:CreateWindow({
+		Title = "VXNQR | Key",
+		Footer = "24 hour key | Get Key opens the key page",
+		Center = true,
+		AutoShow = true,
+		ShowIcon = true,
+	})
+	if not Win then return end
 	keyWindow = Win
 
-	-- A window in Obsidian build has no AddLabel / AddInput / AddButton of its own (that is why the
-	-- window opened empty and then threw). Everything goes into one tab, and a tab is filled through
-	-- groupboxes: labels alone, inputs and buttons in a groupbox.
 	local Tab = Win:AddTab("Key", "key")
 	local gKey = Tab:AddLeftGroupbox("License", "key")
-
 	gKey:AddLabel("Enter your key", true)
 	KEY_UI.input = gKey:AddInput("KeyInput", {
 		Text = "",
-		Default = LICENSE ~= "" and LICENSE or "",
+		Default = "",
 		Placeholder = "VXNQR-...",
 	})
 	KEY_UI.status = gKey:AddLabel("Enter your key above, then check it.", true)
 	KEY_UI.linkCopy = gKey:AddInput("LinkInput", { Text = "", Default = "", Placeholder = "dashboard link appears here" })
 	gKey:AddButton({ Text = "Check key", Func = submitKey })
 	gKey:AddDivider()
+
 	local gHost = Tab:AddRightGroupbox("Key page", "link")
 	gHost:AddButtonRow(
 		{ Text = "Join Discord", Func = function()
@@ -314,10 +246,10 @@ function createKeyWindow()
 		{ Text = "Get Key", Func = function()
 			local opened = openDashboard()
 			copyLink(PANEL)
-			STATUS = (opened and "Dashboard opened in your browser." or "Dashboard link copied, paste it in a browser.")
-				.. " Create an account, finish Step 1 and Step 2, then copy the key it shows."
-			if KEY_UI.status then KEY_UI.status:SetText(STATUS) end
+			setStatus((opened and "Dashboard opened in your browser." or "Dashboard link copied, paste it in a browser.")
+				.. " Create an account, finish Step 1 and Step 2, then copy the key it shows.")
 		end })
+
 	local gMore = Tab:AddRightGroupbox("Script", "refresh")
 	gMore:AddButtonRow(
 		{ Text = "Refresh this script", Func = function()
@@ -325,17 +257,21 @@ function createKeyWindow()
 			loadstring(game:HttpGet(INSTALL_URL))()
 		end },
 		{ Text = "Get a new link", Func = function() STATE = "none"; openDashboard(); requestLink() end })
-	if STATUS ~= "" and KEY_UI.status then KEY_UI.status:SetText(STATUS) end
 
-	keyToast = Library:CreateToast({
-		Title = "VXNQR loads with no license key",
-		Description = "Copy the key page link, sign up, finish Step 1 and Step 2, then paste the 24 hour key and press Check key.",
-		Time = 8,
-		Buttons = { { Title = "Open key window", Callback = function()
-			pcall(function() keyToast:Close() end)
-			createKeyWindow()
-		end } },
-	})
+	if STATUS ~= "" then setStatus(STATUS) end
+
+	local okToast, toast = pcall(function()
+		return Library:CreateToast({
+			Title = "VXNQR loads with no license key",
+			Description = "Copy the key page link, sign up, finish Step 1 and Step 2, then paste the 24 hour key and press Check key.",
+			Time = 8,
+			Buttons = { { Title = "Open key window", Callback = function()
+				pcall(function() toast:Close() end)
+				createKeyWindow()
+			end } },
+		})
+	end)
+	if okToast then keyToast = toast end
 end
 
 -- Boot. With no license the UI opens and nothing else: no body, no hooks, no render steps.
