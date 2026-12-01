@@ -322,7 +322,7 @@ local C = {
 -- Window geometry. Every block height lives in H and the frame height is TOTAL, so nothing is cut.
 local WIDTH, PADX = 384, 14
 local BORDER, GAP = 2, 6
-local H = { title = 22, lead = 18, caption = 14, input = 30, check = 30, row = 28, more = 16 }
+local H = { title = 22, lead = 18, caption = 14, input = 30, check = 30, row = 30 }
 local STEP_TITLE = H.title + GAP
 
 local CONTENT = BORDER
@@ -330,10 +330,9 @@ local CONTENT = BORDER
 	+ H.lead
 	+ H.caption + 4 + H.input + GAP
 	+ H.check + GAP
-	+ H.row + GAP
-	+ H.more
+	+ H.row
 	+ BORDER
-local TOTAL = CONTENT + 132 -- room for the status text block under the buttons
+local TOTAL = CONTENT + 74 -- room for the status text block under the buttons
 
 -- Anchored just above the middle: clear of the launcher bar and the game's Play / joystick buttons.
 local WINDOW_TOP = 0.42
@@ -461,30 +460,8 @@ local function plainWindow()
 	end
 	rowButton("Join Discord", 0).MouseButton1Click:Connect(function() pcall(onDiscord) end)
 	rowButton("Get Key", half + GAP).MouseButton1Click:Connect(function() pcall(onGetKey) end)
-	top = rowTop + H.row + GAP
+	top = rowTop + H.row
 
-	-- Refresh and New link are their own equal halves, so neither is squeezed against the edge.
-	local moreTop = top
-	local more = Instance.new("Frame")
-	more.BackgroundTransparency = 1
-	more.Position = UDim2.fromOffset(0, moreTop)
-	more.Size = UDim2.new(1, 0, 0, H.more)
-	more.Parent = frame
-	local function linkButton(text, x)
-		local b = Instance.new("TextButton")
-		b.BackgroundTransparency = 1
-		b.Font = Enum.Font.Gotham
-		b.TextSize = 11
-		b.TextColor3 = C.dim
-		b.AutoButtonColor = false
-		b.Text = text
-		b.Position = UDim2.fromOffset(x, 0)
-		b.Size = UDim2.fromOffset(half, H.more)
-		b.Parent = more
-		return b
-	end
-	linkButton("Refresh script", 0).MouseButton1Click:Connect(function() pcall(onRefresh) end)
-	linkButton("New link", half + GAP).MouseButton1Click:Connect(function() pcall(onNewLink) end)
 
 	-- Status text sits under the buttons inside the frame, above the bottom padding.
 	local status = Instance.new("TextLabel")
@@ -496,7 +473,7 @@ local function plainWindow()
 	status.TextYAlignment = Enum.TextYAlignment.Top
 	status.TextWrapped = true
 	status.Size = UDim2.new(1, 0, 0, TOTAL - CONTENT)
-	status.Position = UDim2.fromOffset(0, moreTop + H.more + GAP)
+	status.Position = UDim2.fromOffset(0, top + GAP)
 	status.Text = ""
 	status.Parent = frame
 	KEY_UI.status = status
