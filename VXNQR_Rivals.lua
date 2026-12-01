@@ -19,6 +19,9 @@ local API = "https://vxnqr-keys.sub2unlock.workers.dev"   -- key server (Cloudfl
 local PANEL = "https://vxnqr-keys.sub2unlock.workers.dev" -- dashboard: signup, Step 1, Step 2, key
 local DISCORD_URL = "https://discord.gg/993fkPEpTU"
 local INSTALL_URL = "https://raw.githubusercontent.com/verseplayzxd-droid/VXNQR/main/VXNQR_Rivals.lua"
+-- Optional plaintext copy of the body on GitHub. Only used when the KV body fails to compile or run,
+-- so a broken obfuscation cannot leave the user with nothing. Leave empty to use the KV body alone.
+local BODY_TEST_URL = ""
 local LIB_URL = "https://raw.githubusercontent.com/deividcomsono/Obsidian/refs/heads/main/Library.lua"
 
 -- Backend contract (the Cloudflare Worker answers it):
@@ -249,15 +252,39 @@ local function bootBody()
 				parts[i] = p
 			end
 		end
-		local fn, err = loadstring(table.concat(parts))
-		if type(fn) ~= "function" then
-			notify("VXNQR", "Body did not compile: " .. tostring(err))
-			return
+		local text = table.concat(parts)
+		log(("body: %d part(s), %d chars, head %q"):format(#parts, #text, text:sub(1, 30)))
+
+		local fn, compileErr = loadstring(text)
+		local fired, runErr = false, nil
+		if type(fn) == "function" then
+			fired, runErr = xpcall(fn, function(e)
+				return tostring(e) .. "\n" .. debug.traceback("", 2)
+			end)
+		else
+			runErr = "compile: " .. tostring(compileErr)
 		end
-		local ok, runErr = pcall(fn)
-		if not ok then
-			notify("VXNQR", "Body error: " .. tostring(runErr))
-			log("Body error: " .. tostring(runErr))
+		if fired then return end
+
+		local msg = tostring(runErr)
+		notify("VXNQR", "Body failed: " .. msg:gsub("\n.*", ""):sub(1, 170))
+		log("Body failed: " .. msg)
+		if msg:find("expected, got Instance") or msg:find("string expected") then
+			notify("VXNQR", "The obfuscation broke the body. Re-obfuscate it with Strings only, upload it again and run.")
+		end
+
+		if BODY_TEST_URL ~= "" then
+			local ok2, err2 = pcall(function()
+				local t = httpGet(BODY_TEST_URL)
+				assert(type(t) == "string" and #t > 100, "test body did not download")
+				local f = loadstring(t)
+				assert(type(f) == "function", "test body did not compile")
+				f()
+			end)
+			if not ok2 then
+				notify("VXNQR", "Test body failed too: " .. tostring(err2):sub(1, 160))
+				log("Test body failed: " .. tostring(err2))
+			end
 		end
 	end)
 end
