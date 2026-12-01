@@ -320,19 +320,18 @@ local C = {
 }
 
 -- Window geometry. Every block height lives in H and the frame height is TOTAL, so nothing is cut.
-local WIDTH, PADX = 384, 14
-local BORDER, GAP = 2, 6
-local H = { title = 22, lead = 18, caption = 14, input = 30, check = 30, row = 30 }
-local STEP_TITLE = H.title + GAP
+local WIDTH, PADX = 430, 16
+local BORDER, GAP = 2, 7
+local H = { title = 26, caption = 16, input = 34, check = 34, row = 34 }
+local STATUS_ROOM = 46
 
 local CONTENT = BORDER
-	+ H.title + GAP
-	+ H.lead
-	+ H.caption + 4 + H.input + GAP
+	+ H.title + GAP + 6
+	+ H.caption + 5 + H.input + GAP
 	+ H.check + GAP
 	+ H.row
 	+ BORDER
-local TOTAL = CONTENT + 74 -- room for the status text block under the buttons
+local TOTAL = CONTENT + STATUS_ROOM -- room for the status text block under the buttons
 
 -- Anchored just above the middle: clear of the launcher bar and the game's Play / joystick buttons.
 local WINDOW_TOP = 0.42
@@ -393,11 +392,11 @@ local function plainWindow()
 	local title = Instance.new("TextLabel")
 	title.BackgroundTransparency = 1
 	title.Font = Enum.Font.GothamBold
-	title.TextSize = 15
+	title.TextSize = 16
 	title.TextColor3 = C.text
 	title.TextXAlignment = Enum.TextXAlignment.Left
 	title.Text = "VXNQR  |  Key"
-	place(title, H.title, GAP + 8)
+	place(title, H.title, GAP + 6)
 
 	local lead = Instance.new("TextLabel")
 	lead.BackgroundTransparency = 1
@@ -472,7 +471,7 @@ local function plainWindow()
 	status.TextXAlignment = Enum.TextXAlignment.Left
 	status.TextYAlignment = Enum.TextYAlignment.Top
 	status.TextWrapped = true
-	status.Size = UDim2.new(1, 0, 0, TOTAL - CONTENT)
+	status.Size = UDim2.new(1, 0, 0, STATUS_ROOM - BORDER - GAP)
 	status.Position = UDim2.fromOffset(0, top + GAP)
 	status.Text = ""
 	status.Parent = frame
