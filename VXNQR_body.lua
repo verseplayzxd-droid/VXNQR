@@ -46,6 +46,7 @@ DISCORD_URL      = CTX.discord or DISCORD_URL or "https://discord.gg/993fkPEpTU"
 -- table is not visible here either, so unload has to disconnect what this chunk bound itself.
 alive = true
 connections = {}
+cleanups = {}
 connect = function(signal, fn)
 	local ok, c = pcall(function() return signal:Connect(fn) end)
 	if not ok then ok, c = pcall(function() return signal.connect(signal, fn) end) end
