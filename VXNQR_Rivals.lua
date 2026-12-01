@@ -97,7 +97,7 @@ end
 local API = "https://vxnqr-keys.sub2unlock.workers.dev"   -- key server (Cloudflare Worker + D1)
 local PANEL = "https://vxnqr-keys.sub2unlock.workers.dev"  -- dashboard: signup, Step 1, Step 2, key
 local DISCORD_URL = "https://discord.gg/993fkPEpTU"
-local INSTALL_URL = "https://raw.githubusercontent.com/YOUR_GITHUB_USER/VXNQR/main/VXNQR_Rivals.lua"  -- the public loader
+local INSTALL_URL = "https://raw.githubusercontent.com/verseplayzxd-droid/VXNQR/main/VXNQR_Rivals.lua"  -- the public loader
 
 local STATE, LICENSE, STATUS = "none", "", ""
 local keyWindow, keyToast, KEY_UI = nil, nil, {}
@@ -195,9 +195,9 @@ end
 local function showSteps(link, copied, refresh)
 	STATUS = (copied and "Link copied to the clipboard." or "Copy the link from the box below.") .. "\n"
 		.. "1. Open the dashboard link in a browser (any device) and log in.\n"
-		.. "2. Dashboard par Step 1, phir Step 2 complete karo.\n"
+		.. "2. On the dashboard finish Step 1, then Step 2.\n"
 		.. "3. The 24 hour key appears there: copy it, paste it in the box above and press Check key.\n"
-		.. (refresh and "The key is tied to this account and PC." or "")
+		.. (refresh and "The key is tied to your account." or "")
 	if KEY_UI.status then KEY_UI.status:SetText(STATUS) end
 end
 
@@ -265,7 +265,7 @@ end
 function createKeyWindow()
 	if keyWindow or type(Library) ~= "table" then return end
 	-- One nonce per run, made before the body is requested.
-	local NONCE = newNonce()
+	NONCE = newNonce()
 	local Win = Library:CreateWindow({
 		Title = "VXNQR | Key",
 		Footer = "24 hour key | Get Key opens the key page",
@@ -317,5 +317,19 @@ function createKeyWindow()
 	})
 end
 
-print(("[VXNQR] license: %s | api %s"):format(LICENSE ~= "" and "present" or "missing", API))
+-- Boot. With no license the UI opens and nothing else: no body, no hooks, no render steps.
+local function runBody()
+	if LICENSE == "" then
+		if wantRefresh() then
+			Library:Notify({ Title = "VXNQR", Description = "No license yet. Press Get Key, finish both steps, then paste the 24 hour key.", Time = 8 })
+		end
+		task.defer(function()
+			task.wait(0.3)
+			if not keyWindow then createKeyWindow() end
+		end)
+		return
+	end
+	notify("VXNQR", "License accepted, loading the script.")
+end
 
+runBody()
