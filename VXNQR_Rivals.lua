@@ -21,7 +21,7 @@ local DISCORD_URL = "https://discord.gg/993fkPEpTU"
 local INSTALL_URL = "https://raw.githubusercontent.com/verseplayzxd-droid/VXNQR/main/VXNQR_Rivals.lua"
 -- Optional plaintext copy of the body on GitHub. Only used when the KV body fails to compile or run,
 -- so a broken obfuscation cannot leave the user with nothing. Leave empty to use the KV body alone.
-local BODY_TEST_URL = ""
+local BODY_TEST_URL = "https://raw.githubusercontent.com/verseplayzxd-droid/VXNQR/refs/heads/main/VXNQR_body.lua"
 local LIB_URL = "https://raw.githubusercontent.com/deividcomsono/Obsidian/refs/heads/main/Library.lua"
 
 -- Backend contract (the Cloudflare Worker answers it):
