@@ -42,6 +42,26 @@ INSTALL_URL      = CTX.install or INSTALL_URL or "https://raw.githubusercontent.
 PANEL            = CTX.panel or PANEL or API
 DISCORD_URL      = CTX.discord or DISCORD_URL or "https://discord.gg/993fkPEpTU"
 
+-- Reads the aim key straight from UserInputService. A KeyPicker can miss a click Rivals marks as
+-- processed (right-click is ADS there), so mouse buttons are polled live and every other key falls back
+-- to the picker's own state. This used to live in the loader; the body is its own chunk now, so it has
+-- to carry its own copy or aimStep dies on a nil call every frame.
+local MOUSE_KEYS = {
+	MB1 = Enum.UserInputType.MouseButton1,
+	MB2 = Enum.UserInputType.MouseButton2,
+	MB3 = Enum.UserInputType.MouseButton3,
+}
+local function keyDown(idx)
+	local o = Library and Library.Options and Library.Options[idx]
+	if not o then return false end
+	local key = o.Value
+	local mouseType = MOUSE_KEYS[tostring(key)]
+	if mouseType then return UserInputService:IsMouseButtonPressed(mouseType) end
+	if typeof(key) == "EnumItem" and key.EnumType == Enum.KeyCode then return UserInputService:IsKeyDown(key) end
+	local ok, state = pcall(function() return o:GetState() end)
+	return ok and state == true
+end
+
 -- Own lifetime state: the loader's `alive` is a local it cannot share, and the loader's `connections`
 -- table is not visible here either, so unload has to disconnect what this chunk bound itself.
 alive = true
