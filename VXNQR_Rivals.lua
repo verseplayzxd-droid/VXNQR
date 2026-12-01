@@ -5,8 +5,13 @@
 -- Nothing is registered before the license is valid: a copied file with the license block stripped
 -- loads the window and stops, it never installs a hook or a render step.
 --
--- Every library call sits inside pcall, so a failure prints itself as "[VXNQR] ..." in the console
--- instead of dying on line 1 with "attempt to call a nil value".
+-- THE KEY WINDOW IS BUILT TWO WAYS.
+-- On this library build `AddTab` exists but `AddLabel` / `AddInput` / `AddButton` are not attached to
+-- tabs or groupboxes (they come from addons that are only installed by Validate). So after the library
+-- window exists, the loader checks those three methods. If they are there, the library window is used.
+-- If they are not, the same window is built out of plain Frames and TextButtons instead: title,
+-- "Enter your key", key box, Check key, and the two buttons in one row. Both versions drive the same
+-- functions, so nothing depends on which one appears.
 
 --------------------------------------------------------------------------------
 -- Constants
@@ -23,13 +28,14 @@ local LIB_URL = "https://raw.githubusercontent.com/deividcomsono/Obsidian/refs/h
 --     -> {"ok":true,"nonce":"<same nonce>","expires":<ms>} on a valid license
 --     -> {"ok":false,"reason":"..."} when it is not valid
 --   The nonce is random per run and must come back unchanged, so a recorded response is useless.
---   GET <API>/api/body?part=<n>   -> one chunk of the real tool body (part=0 answers the chunk count).
+--   GET <API>/api/body?part=<n>   -> one chunk of the real body (part=0 answers the chunk count).
 
 --------------------------------------------------------------------------------
 -- Environment
 --------------------------------------------------------------------------------
 local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
+local UserInputService = game:GetService("UserInputService")
 
 local env = (function()
 	local ok, g = pcall(getgenv)
@@ -48,6 +54,7 @@ local function notify(title, text)
 	pcall(function()
 		if UI and UI.Library then UI.Library:Notify({ Title = title, Description = text, Time = 5 }) end
 	end)
+	print("[VXNQR] " .. tostring(title) .. ": " .. tostring(text))
 end
 
 --------------------------------------------------------------------------------
@@ -96,10 +103,36 @@ local NONCE = newNonce()
 local STATE, LICENSE, STATUS = "none", "", ""
 local keyWindow, KEY_UI = nil, {}
 
+-- One setter for both window kinds. `KEY_UI.status` is either a library label or a plain TextLabel,
+-- both answer to SetText / Text, so this always works.
 local function setStatus(text)
 	STATUS = tostring(text)
-	if KEY_UI.status then pcall(function() KEY_UI.status:SetText(STATUS) end) end
+	if KEY_UI.status then
+		pcall(function() KEY_UI.status:SetText(STATUS) end)
+		pcall(function() KEY_UI.status.Text = STATUS end)
+	end
 	print("[VXNQR] " .. STATUS:gsub("\n", " | "))
+end
+
+local function setKeyText(text)
+	if KEY_UI.input then
+		pcall(function() KEY_UI.input:Set(text) end)
+		pcall(function() KEY_UI.input.Text = text end)
+	end
+end
+
+local function getKeyText()
+	local value = ""
+	if KEY_UI.input then
+		local ok, v = pcall(function() return KEY_UI.input:Get() end)
+		if ok and type(v) == "string" and v ~= "" then
+			value = v
+		else
+			local ok2, t = pcall(function() return KEY_UI.input.Text end)
+			if ok2 and type(t) == "string" then value = t end
+		end
+	end
+	return (value:gsub("%s+", ""))
 end
 
 -- POSTs key + per-run nonce to the Worker. The answer must echo the nonce and say ok, so a replayed
@@ -203,7 +236,7 @@ local function requestLink()
 			return
 		end
 		local copied = copyLink(link)
-		if not copied and KEY_UI.linkCopy then pcall(function() KEY_UI.linkCopy:Set(link) end) end
+		if not copied then setKeyText(link) end
 		showSteps(copied)
 	end)
 end
@@ -213,6 +246,7 @@ local function bootBody()
 
 	notify("VXNQR", "License accepted, loading the script.")
 	pcall(function() UI.Library:Unload() end)
+	pcall(function() if keyWindow and keyWindow.Hide then keyWindow:Hide() end end)
 
 	-- The body is only pulled once the key is valid; a copied loader without a key never gets here.
 	task.spawn(function()
@@ -248,12 +282,7 @@ local function bootBody()
 end
 
 local function submitKey()
-	local key = ""
-	if KEY_UI.input then
-		local ok, v = pcall(function() return KEY_UI.input:Get() end)
-		if ok and type(v) == "string" then key = v end
-	end
-	key = key:gsub("%s+", "")
+	local key = getKeyText()
 	if key == "" then
 		setStatus("Paste the key first.")
 		return
@@ -266,20 +295,189 @@ local function submitKey()
 			setStatus("License valid, reloading the script.")
 			bootBody()
 		else
-			setStatus("Key rejected: " .. tostring(type(data) == "string" and data or "invalid key") .. "\nGet a new one.")
+			local reason = type(data) == "string" and data or "invalid key"
+			setStatus("Key rejected: " .. reason .. "\nGet a new one.")
 		end
 	end)
 end
 
+local function onDiscord()
+	copyLink(DISCORD_URL)
+	notify("Discord", "Link copied: " .. DISCORD_URL)
+end
+
+local function onGetKey()
+	local opened = openDashboard()
+	copyLink(PANEL)
+	setStatus((opened and "Dashboard opened in your browser." or "Dashboard link copied, paste it in a browser.")
+		.. " Create an account, finish Step 1 and Step 2, then copy the key it shows.")
+end
+
+local function onRefresh()
+	pcall(function() UI.Library:Unload() end)
+	local src = httpGet(INSTALL_URL)
+	if src then pcall(function() loadstring(src)() end) end
+end
+
 --------------------------------------------------------------------------------
--- Key window
+-- Window 1: plain Frames
+-- Used when the library build has no label/input/button addons. No library call at all, so it cannot
+-- throw, and it looks the same on every executor.
 --------------------------------------------------------------------------------
--- Obsidian: Library:CreateWindow -> Win:AddTab -> Tab:AddLeftGroupbox / AddRightGroupbox ->
--- Groupbox:AddLabel / AddInput / AddButton / AddButtonRow / AddDivider.
--- NEVER AddLabel on the window or on Library itself; that is what left the window empty.
-local function createKeyWindow()
+local function plainWindow()
+	if keyWindow then return end
+
+	local gui = Instance.new("ScreenGui")
+	gui.Name = "VXNQR_Key"
+	gui.ResetOnSpawn = false
+	gui.IgnoreGuiInset = true
+	gui.DisplayOrder = 999
+	gui.Parent = (function()
+		local ok, pg = pcall(function() return game:GetService("CoreGui") end)
+		if ok and pg then return pg end
+		return LocalPlayer:WaitForChild("PlayerGui")
+	end)()
+
+	local frame = Instance.new("Frame")
+	frame.Name = "Window"
+	frame.Size = UDim2.new(0, 420, 0, 0)
+	frame.AutomaticSize = Enum.AutomaticSize.Y
+	frame.Position = UDim2.new(0.5, -210, 0.5, -170)
+	frame.BackgroundColor3 = Color3.fromRGB(15, 15, 15)
+	frame.BorderSizePixel = 0
+	frame.Parent = gui
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(0, 6)
+	corner.Parent = frame
+	local stroke = Instance.new("UIStroke")
+	stroke.Color = Color3.fromRGB(40, 40, 40)
+	stroke.Parent = frame
+
+	local padding = Instance.new("UIPadding")
+	padding.PaddingTop = UDim.new(0, 12)
+	padding.PaddingBottom = UDim.new(0, 12)
+	padding.PaddingLeft = UDim.new(0, 14)
+	padding.PaddingRight = UDim.new(0, 14)
+	padding.Parent = frame
+
+	local layout = Instance.new("UIListLayout")
+	layout.SortOrder = Enum.SortOrder.LayoutOrder
+	layout.Padding = UDim.new(0, 8)
+	layout.Parent = frame
+
+	local function label(text, size, height, color)
+		local l = Instance.new("TextLabel")
+		l.BackgroundTransparency = 1
+		l.Size = UDim2.new(1, 0, 0, height)
+		l.Font = Enum.Font.GothamMedium
+		l.TextSize = size
+		l.TextColor3 = color or Color3.fromRGB(240, 240, 240)
+		l.TextXAlignment = Enum.TextXAlignment.Left
+		l.TextWrapped = true
+		l.Text = text
+		l.Parent = frame
+		return l
+	end
+
+	local function button(text, height, primary)
+		local b = Instance.new("TextButton")
+		b.Size = UDim2.new(1, 0, 0, height)
+		b.BackgroundColor3 = primary and Color3.fromRGB(125, 85, 255) or Color3.fromRGB(30, 30, 30)
+		b.Font = Enum.Font.GothamBold
+		b.TextSize = 13
+		b.TextColor3 = Color3.fromRGB(255, 255, 255)
+		b.AutoButtonColor = true
+		b.Text = text
+		b.Parent = frame
+		local c = Instance.new("UICorner")
+		c.CornerRadius = UDim.new(0, 5)
+		c.Parent = b
+		return b
+	end
+
+	label("VXNQR | Key", 15, 18)
+	label("Enter your key", 12, 16, Color3.fromRGB(170, 170, 170))
+
+	local box = Instance.new("TextBox")
+	box.Size = UDim2.new(1, 0, 0, 30)
+	box.BackgroundColor3 = Color3.fromRGB(24, 24, 24)
+	box.Font = Enum.Font.Gotham
+	box.TextSize = 13
+	box.TextColor3 = Color3.fromRGB(255, 255, 255)
+	box.PlaceholderText = "VXNQR-..."
+	box.PlaceholderColor3 = Color3.fromRGB(120, 120, 120)
+	box.TextXAlignment = Enum.TextXAlignment.Left
+	box.ClearTextOnFocus = false
+	box.Text = ""
+	box.Parent = frame
+	local boxPad = Instance.new("UIPadding")
+	boxPad.PaddingLeft = UDim.new(0, 8)
+	boxPad.Parent = box
+	local boxCorner = Instance.new("UICorner")
+	boxCorner.CornerRadius = UDim.new(0, 5)
+	boxCorner.Parent = box
+	KEY_UI.input = box
+
+	KEY_UI.status = label("Enter your key above, then check it.", 11, 16, Color3.fromRGB(150, 150, 150))
+
+	local check = button("Check key", 30, true)
+	check.MouseButton1Click:Connect(function()
+		pcall(submitKey)
+	end)
+
+	local row = Instance.new("Frame")
+	row.BackgroundTransparency = 1
+	row.Size = UDim2.new(1, 0, 0, 28)
+	row.Parent = frame
+	local rowLayout = Instance.new("UIListLayout")
+	rowLayout.FillDirection = Enum.FillDirection.Horizontal
+	rowLayout.Padding = UDim.new(0, 8)
+	rowLayout.Parent = row
+
+	local discord = button("Join Discord", 28, false)
+	discord.Size = UDim2.new(0.5, -4, 1, 0)
+	discord.Parent = row
+	local getKey = button("Get Key", 28, false)
+	getKey.Size = UDim2.new(0.5, -4, 1, 0)
+	getKey.Parent = row
+	discord.MouseButton1Click:Connect(function() pcall(onDiscord) end)
+	getKey.MouseButton1Click:Connect(function() pcall(onGetKey) end)
+
+	-- Drag by the title area.
+	local dragging, startPos, startMouse = false, nil, nil
+	frame.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 then
+			dragging = true
+			startPos = frame.Position
+			startMouse = input.Position
+		end
+	end)
+	UserInputService.InputChanged:Connect(function(input)
+		if dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
+			local delta = input.Position - startMouse
+			frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X,
+				startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+		end
+	end)
+	UserInputService.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 then dragging = false end
+	end)
+
+	KEY_UI.close = function()
+		pcall(function() gui:Destroy() end)
+	end
+	keyWindow = frame
+	if STATUS ~= "" then setStatus(STATUS) end
+	log("Key window built with plain frames (this library build has no label/input addons).")
+end
+
+--------------------------------------------------------------------------------
+-- Window 2: the library window
+-- Only used when AddLabel / AddInput / AddButton really exist on a groupbox.
+--------------------------------------------------------------------------------
+local function libWindow()
 	local Library = UI.Library
-	if keyWindow or type(Library) ~= "table" then return end
+	if keyWindow then return end
 
 	local Win = Library:CreateWindow({
 		Title = "VXNQR | Key",
@@ -288,7 +486,6 @@ local function createKeyWindow()
 		AutoShow = true,
 	})
 	if not Win then return end
-	keyWindow = Win
 
 	local Tab = Win:AddTab("Key", "key")
 	local left = Tab:AddLeftGroupbox("License", "key")
@@ -296,36 +493,63 @@ local function createKeyWindow()
 	KEY_UI.input = left:AddInput("KeyInput", { Text = "", Default = "", Placeholder = "VXNQR-..." })
 	KEY_UI.status = left:AddLabel("Enter your key above, then check it.", true)
 	KEY_UI.linkCopy = left:AddInput("LinkInput", { Text = "", Default = "", Placeholder = "dashboard link appears here" })
-	left:AddButton({ Text = "Check key", Func = submitKey })
+	left:AddButton({ Text = "Check key", Func = function() pcall(submitKey) end })
 	left:AddDivider()
 
 	local right = Tab:AddRightGroupbox("Key page", "link")
 	right:AddButtonRow(
-		{ Text = "Join Discord", Func = function()
-			copyLink(DISCORD_URL)
-			notify("Discord", "Link copied: " .. DISCORD_URL)
-		end },
-		{ Text = "Get Key", Func = function()
-			local opened = openDashboard()
-			copyLink(PANEL)
-			setStatus((opened and "Dashboard opened in your browser." or "Dashboard link copied, paste it in a browser.")
-				.. " Create an account, finish Step 1 and Step 2, then copy the key it shows.")
-		end })
+		{ Text = "Join Discord", Func = function() pcall(onDiscord) end },
+		{ Text = "Get Key", Func = function() pcall(onGetKey) end })
 
 	local more = Tab:AddRightGroupbox("Script", "refresh")
 	more:AddButtonRow(
-		{ Text = "Refresh this script", Func = function()
-			pcall(function() Library:Unload() end)
-			local src = httpGet(INSTALL_URL)
-			if src then pcall(function() loadstring(src)() end) end
-		end },
+		{ Text = "Refresh this script", Func = function() pcall(onRefresh) end },
 		{ Text = "Get a new link", Func = function()
 			STATE = "none"
 			openDashboard()
 			requestLink()
 		end })
 
+	keyWindow = Win
 	if STATUS ~= "" then setStatus(STATUS) end
+end
+
+local function createKeyWindow()
+	if keyWindow or type(UI.Library) ~= "table" then return end
+
+	-- Ask the library to (re)install its addons, then look for the three methods we need.
+	pcall(function() UI.Library:Validate() end)
+	local Win = nil
+	local okWin, res = pcall(function()
+		return UI.Library:CreateWindow({
+			Title = "VXNQR | Key",
+			Footer = "24 hour key | Get Key opens the key page",
+			Center = true,
+			AutoShow = true,
+		})
+	end)
+	if okWin then Win = res end
+
+	local usable = false
+	if type(Win) == "table" or type(Win) == "userdata" then
+		local okTab, tab = pcall(function() return Win:AddTab("Key", "key") end)
+		if okTab and tab then
+			local okBox, gb = pcall(function() return tab:AddLeftGroupbox("License", "key") end)
+			if okBox and gb then
+				local ok1 = pcall(function() return gb:AddLabel("Enter your key", true) end)
+				local ok2 = pcall(function() return gb:AddButton({ Text = "probe", Func = function() end }) end)
+				usable = ok1 and ok2
+				if usable then
+					pcall(function() keyWindow = nil end)
+					local okLib = pcall(libWindow)
+					if not okLib then usable = false end
+				end
+			end
+		end
+		if not usable and Win.Destroy then pcall(function() Win:Destroy() end) end
+	end
+
+	if not usable then plainWindow() end
 end
 
 --------------------------------------------------------------------------------
@@ -334,10 +558,8 @@ end
 local function start()
 	loadLibrary()
 	if not UI.Library then
-		log("The UI could not be created; nothing was loaded.")
-		return
+		log("The UI library did not load, using the plain window.")
 	end
-	-- Licence already works? Straight to the body, no window.
 	if LICENSE ~= "" then
 		bootBody()
 		return
@@ -345,7 +567,7 @@ local function start()
 	local ok, err = pcall(createKeyWindow)
 	if not ok then
 		log("Key window failed: " .. tostring(err))
-		notify("VXNQR", "Key window failed: " .. tostring(err))
+		pcall(plainWindow)
 	end
 end
 
