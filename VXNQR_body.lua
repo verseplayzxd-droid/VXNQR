@@ -1,29 +1,59 @@
--- VXNQR tool body (served in parts by the Worker). The loader has already checked the licence.
+-- VXNQR tool body (served in parts by the Worker). The loader has already checked the licence and has
+-- already opened the UI library, so this chunk never boots a window and never re-fetches itself.
+-- It runs as its own chunk, therefore everything the loader kept in locals (services, the library,
+-- notify, T/O, the licence, the API base) is pulled back in through the context table it publishes.
 --[[VXNQR]]--
-do
-	local parts = BODY_PARTS or 4
-	local out = {}
-	for i = 1, parts do
-		local ok, chunk = pcall(function() return game:HttpGet(("%s/api/body?part=%d"):format(API, i)) end)
-		if not ok or type(chunk) ~= "string" or #chunk < 40 then
-			warn(("[VXNQR] body chunk %d missing, running the public copy"):format(i))
-			return loadstring(game:HttpGet(INSTALL_URL))()
-		end
-		out[i] = chunk
-	end
-	loadstring(table.concat(out), "=VXNQR")()
-end
+local CTX = (function()
+	local e = (getgenv and getgenv()) or _G
+	return (e and e.VXNQR_CTX) or {}
+end)()
 
-if LICENSE == "" then
-	-- No licence: stop here. The key window is the whole script until a key is accepted, so a file
-	-- copied without the licence block (UI loaded, nothing else) is useless.
-	Library:Notify({ Title = "VXNQR", Description = "No key. The key window is open: Get Key, Step 1 and Step 2 on the page, then paste the 24 hour key.", Time = 8 })
-	task.delay(1.5, createKeyWindow)
-	return
+local function svc(name) return game:GetService(name) end
+
+Players          = CTX.Players or svc("Players")
+RunService       = CTX.RunService or svc("RunService")
+UserInputService = CTX.UserInputService or svc("UserInputService")
+Workspace        = CTX.Workspace or svc("Workspace")
+Lighting         = CTX.Lighting or svc("Lighting")
+HttpService      = CTX.HttpService or svc("HttpService")
+VirtualUser      = CTX.VirtualUser or svc("VirtualUser")
+env              = (getgenv and getgenv()) or _G
+LocalPlayer      = CTX.Player or Players.LocalPlayer
+Library          = CTX.Library or Library
+notify           = CTX.notify or notify or function() end
+T                = CTX.T or function(idx) local t = Library.Toggles[idx]; return t ~= nil and t.Value == true end
+O                = CTX.O or function(idx) local o = Library.Options[idx]; if o then return o.Value end end
+local okVIM, vim = pcall(game.GetService, game, "VirtualInputManager")
+VIM              = okVIM and vim or nil
+CAP              = {
+	hooks   = type(hookmetamethod) == "function" and type(getnamecallmethod) == "function" and type(checkcaller) == "function",
+	drawing = type(Drawing) == "table" and type(Drawing.new) == "function",
+	click   = type(mouse1press) == "function" and type(mouse1release) == "function",
+	moveRel = type(mousemoverel) == "function",
+	files   = type(writefile) == "function" and type(readfile) == "function" and type(isfile) == "function",
+}
+CAP.fire = CAP.click or VIM ~= nil
+copyLink         = CTX.copyLink or function() return false end
+createKeyWindow  = CTX.createKeyWindow or function() end
+clearLicense     = CTX.clearLicense or function() LICENSE = "" end
+LICENSE          = CTX.license or LICENSE or ""
+API              = CTX.api or API or "https://vxnqr-keys.sub2unlock.workers.dev"
+INSTALL_URL      = CTX.install or INSTALL_URL or "https://raw.githubusercontent.com/verseplayzxd-droid/VXNQR/main/VXNQR_Rivals.lua"
+PANEL            = CTX.panel or PANEL or API
+DISCORD_URL      = CTX.discord or DISCORD_URL or "https://discord.gg/993fkPEpTU"
+
+-- Own lifetime state: the loader's `alive` is a local it cannot share, and the loader's `connections`
+-- table is not visible here either, so unload has to disconnect what this chunk bound itself.
+alive = true
+connections = {}
+connect = function(signal, fn)
+	local ok, c = pcall(function() return signal:Connect(fn) end)
+	if not ok then ok, c = pcall(function() return signal.connect(signal, fn) end) end
+	if ok and c then connections[#connections + 1] = c end
+	return c
 end
 
 notify("VXNQR", "License valid. RightShift opens the menu.")
-runBody()
 
 --------------------------------------------------------------------------------
 -- Helpers
