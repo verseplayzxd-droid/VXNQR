@@ -289,32 +289,24 @@ function createKeyWindow()
 	end
 	keyWindow = Win
 
-	-- AddLabel returns the label object in some Obsidian builds and nothing in others, so the object is
-	-- kept only when it came back. The groupbox-free window only exposes these methods when the library
-	-- build supports them, which is why each call is guarded.
-	local label = {} do
-		local isOk = pcall(function() return Win.AddLabel end)
-		label.add = isOk
-	end
+	-- A window in Obsidian build has no AddLabel / AddInput / AddButton of its own (that is why the
+	-- window opened empty and then threw). Everything goes into one tab, and a tab is filled through
+	-- groupboxes: labels alone, inputs and buttons in a groupbox.
+	local Tab = Win:AddTab("Key", "key")
+	local gKey = Tab:AddLeftGroupbox("License", "key")
 
-	local function addLabel(text)
-		if label.add then
-			local okCall, obj = pcall(Win.AddLabel, Win, { Text = text, DoesWrap = true })
-			if okCall then return obj end
-		end
-		return nil
-	end
-
-	addLabel("Enter your key")
-	KEY_UI.input = Win:AddInput("KeyInput", {
+	gKey:AddLabel("Enter your key", true)
+	KEY_UI.input = gKey:AddInput("KeyInput", {
 		Text = "",
 		Default = LICENSE ~= "" and LICENSE or "",
 		Placeholder = "VXNQR-...",
 	})
-	KEY_UI.status = addLabel("Enter your key above, then check it.")
-	Win:AddButton({ Text = "Check key", Func = submitKey })
-	Win:AddDivider()
-	Win:AddButtonRow(
+	KEY_UI.status = gKey:AddLabel("Enter your key above, then check it.", true)
+	KEY_UI.linkCopy = gKey:AddInput("LinkInput", { Text = "", Default = "", Placeholder = "dashboard link appears here" })
+	gKey:AddButton({ Text = "Check key", Func = submitKey })
+	gKey:AddDivider()
+	local gHost = Tab:AddRightGroupbox("Key page", "link")
+	gHost:AddButtonRow(
 		{ Text = "Join Discord", Func = function()
 			copyLink(DISCORD_URL)
 			notify("Discord", "Link copied: " .. DISCORD_URL)
@@ -326,9 +318,8 @@ function createKeyWindow()
 				.. " Create an account, finish Step 1 and Step 2, then copy the key it shows."
 			if KEY_UI.status then KEY_UI.status:SetText(STATUS) end
 		end })
-	KEY_UI.linkCopy = Win:AddInput("LinkInput", { Text = "", Default = "", Placeholder = "dashboard link appears here" })
-	Win:AddDivider()
-	Win:AddButtonRow(
+	local gMore = Tab:AddRightGroupbox("Script", "refresh")
+	gMore:AddButtonRow(
 		{ Text = "Refresh this script", Func = function()
 			Library:Unload()
 			loadstring(game:HttpGet(INSTALL_URL))()
