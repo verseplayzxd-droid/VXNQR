@@ -98,6 +98,10 @@ local NONCE = newNonce()
 local STATE, LICENSE, STATUS = "none", "", ""
 local keyWindow, keyGui, KEY_UI = nil, nil, {}
 
+-- Forward alias: the body chunk reopens the key window (Clear licence / Copy link buttons).
+local openKeyWindow
+local function clearLicense() LICENSE = "" end
+
 local function setStatus(text)
 	STATUS = tostring(text)
 	if KEY_UI.status then pcall(function() KEY_UI.status.Text = STATUS end) end
@@ -254,6 +258,17 @@ local function bootBody()
 		end
 		local text = table.concat(parts)
 		log(("body: %d part(s), %d chars, head %q"):format(#parts, #text, text:sub(1, 30)))
+
+		-- The body is a separate chunk: it cannot see any of this file's locals, so hand it what it
+		-- needs through the shared env. Without this the body dies on the first service or `notify`.
+		env.VXNQR_CTX = {
+			Players = Players, RunService = RunService, UserInputService = UserInputService,
+			Workspace = Workspace, Lighting = Lighting, HttpService = HttpService,
+			VirtualUser = VirtualUser, Player = LocalPlayer, CAP = CAP,
+			Library = UI.Library, notify = notify, T = T, O = O,
+			copyLink = copyLink, createKeyWindow = openKeyWindow, clearLicense = clearLicense,
+			license = LICENSE, api = API, install = INSTALL_URL, panel = PANEL, discord = DISCORD_URL,
+		}
 
 		local fn, compileErr = loadstring(text)
 		local fired, runErr = false, nil
@@ -533,6 +548,7 @@ local function plainWindow()
 	-- Ask for the real link straight away, silently: no popup that would cover the window.
 	if getKeyText() == "" then task.defer(requestLink) end
 end
+openKeyWindow = plainWindow
 
 --------------------------------------------------------------------------------
 -- Boot
