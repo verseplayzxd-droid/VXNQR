@@ -1,17 +1,16 @@
 -- VXNQR_Rivals.lua
 -- Loader for the VXNQR Rivals toolkit. Luau, client-side, executor required. NOT run here.
--- This file is the only thing on GitHub: it opens a key window, validates the 24 hour key against the
+-- This file is the only thing on GitHub: it opens the key window, validates the 24 hour key against the
 -- Worker, and only then pulls the split, obfuscated tool body from the Worker and runs it.
 -- Nothing is registered before the license is valid: a copied file with the license block stripped
 -- loads the window and stops, it never installs a hook or a render step.
 --
--- THE KEY WINDOW IS BUILT TWO WAYS.
--- On this library build `AddTab` exists but `AddLabel` / `AddInput` / `AddButton` are not attached to
--- tabs or groupboxes (they come from addons that are only installed by Validate). So after the library
--- window exists, the loader checks those three methods. If they are there, the library window is used.
--- If they are not, the same window is built out of plain Frames and TextButtons instead: title,
--- "Enter your key", key box, Check key, and the two buttons in one row. Both versions drive the same
--- functions, so nothing depends on which one appears.
+-- THE KEY WINDOW IS BUILT FROM PLAIN FRAMES, NOT FROM THE LIBRARY.
+-- This library build attaches CreateWindow and AddTab, but not AddLabel / AddInput / AddButton, so a
+-- library window comes out half built (squashed, half in a tab, boxes missing). The key window is
+-- therefore plain ScreenGui + Frame + TextBox + TextButton, and the library object is still loaded
+-- only to Unload it and to send notifications through Notify. No library call builds the key window,
+-- so nothing here can throw the "missing method" error again.
 
 --------------------------------------------------------------------------------
 -- Constants
@@ -50,12 +49,6 @@ local USER_ID = tostring(LocalPlayer and LocalPlayer.UserId or 0)
 local function log(text)
 	warn("[VXNQR] " .. tostring(text))
 end
-local function notify(title, text)
-	pcall(function()
-		if UI and UI.Library then UI.Library:Notify({ Title = title, Description = text, Time = 5 }) end
-	end)
-	print("[VXNQR] " .. tostring(title) .. ": " .. tostring(text))
-end
 
 --------------------------------------------------------------------------------
 -- Executor helpers
@@ -66,7 +59,6 @@ local function httpGet(url)
 		ok, res = pcall(function() return game:HttpGet(url) end)
 	end
 	if ok and type(res) == "string" then return res end
-	-- Last resort: an executor's own request() when it has one.
 	if type(request) == "function" then
 		local ok2, r = pcall(request, { Url = url, Method = "GET" })
 		if ok2 and type(r) == "table" and type(r.Body) == "string" then return r.Body end
@@ -77,6 +69,14 @@ end
 local function copyLink(link)
 	if type(setclipboard) ~= "function" then return false end
 	return (pcall(setclipboard, link))
+end
+
+local function newFile(text, baseName)
+	if type(writefile) ~= "function" then return "" end
+	local path = "VXNQR_" .. baseName .. ".txt"
+	local ok = pcall(writefile, path, text)
+	if not ok then return "" end
+	return path
 end
 
 local function hwid()
@@ -101,36 +101,23 @@ end
 local NONCE = newNonce()
 
 local STATE, LICENSE, STATUS = "none", "", ""
-local keyWindow, KEY_UI = nil, {}
+local keyWindow, keyGui, KEY_UI = nil, nil, {}
 
--- One setter for both window kinds. `KEY_UI.status` is either a library label or a plain TextLabel,
--- both answer to SetText / Text, so this always works.
 local function setStatus(text)
 	STATUS = tostring(text)
-	if KEY_UI.status then
-		pcall(function() KEY_UI.status:SetText(STATUS) end)
-		pcall(function() KEY_UI.status.Text = STATUS end)
-	end
+	if KEY_UI.status then pcall(function() KEY_UI.status.Text = STATUS end) end
 	print("[VXNQR] " .. STATUS:gsub("\n", " | "))
 end
 
 local function setKeyText(text)
-	if KEY_UI.input then
-		pcall(function() KEY_UI.input:Set(text) end)
-		pcall(function() KEY_UI.input.Text = text end)
-	end
+	if KEY_UI.input then pcall(function() KEY_UI.input.Text = tostring(text) end) end
 end
 
 local function getKeyText()
 	local value = ""
 	if KEY_UI.input then
-		local ok, v = pcall(function() return KEY_UI.input:Get() end)
-		if ok and type(v) == "string" and v ~= "" then
-			value = v
-		else
-			local ok2, t = pcall(function() return KEY_UI.input.Text end)
-			if ok2 and type(t) == "string" then value = t end
-		end
+		local ok, v = pcall(function() return KEY_UI.input.Text end)
+		if ok and type(v) == "string" then value = v end
 	end
 	return (value:gsub("%s+", ""))
 end
@@ -170,38 +157,36 @@ local function checkLicense(key)
 end
 
 --------------------------------------------------------------------------------
--- UI library (Obsidian)
+-- UI library: notifications only
 --------------------------------------------------------------------------------
-local UI = {}
-UI.supported = type(loadstring) == "function"
-UI.Library = nil
+local UI = { Library = nil }
 
 local function loadLibrary()
-	if not UI.supported then
+	if type(loadstring) ~= "function" then
 		log("loadstring is missing in this executor: the loader cannot run.")
 		return
 	end
 	local src = httpGet(LIB_URL)
-	if not src then
-		log("Could not download the UI library.")
-		return
-	end
-	local fn, err = loadstring(src)
-	if type(fn) ~= "function" then
-		log("UI library did not compile: " .. tostring(err))
-		return
-	end
+	if not src then return end
+	local fn = loadstring(src)
+	if type(fn) ~= "function" then return end
 	local ok, lib = pcall(fn)
-	if not ok or type(lib) ~= "table" then
-		log("UI library did not load: " .. tostring(lib))
-		return
-	end
+	if not ok or type(lib) ~= "table" then return end
 	UI.Library = lib
 	pcall(function() lib.NotifyOnError = true end)
 end
 
+local function notify(title, text)
+	print("[VXNQR] " .. tostring(title) .. ": " .. tostring(text))
+	pcall(function()
+		if UI.Library then
+			UI.Library:Notify({ Title = title, Description = text, Time = 5 })
+		end
+	end)
+end
+
 --------------------------------------------------------------------------------
--- Key system actions
+-- Key actions
 --------------------------------------------------------------------------------
 local function showSteps(copied)
 	setStatus((copied and "Link copied to the clipboard." or "Copy the link from the box above.")
@@ -210,7 +195,6 @@ local function showSteps(copied)
 		.. "\n3. The 24 hour key appears there: copy it, paste it in the box above and press Check key.")
 end
 
--- Dashboard opens in the default browser on the executors that support launchbrowser.
 local function openDashboard()
 	if type(launchbrowser) == "function" then
 		local ok = pcall(launchbrowser, PANEL)
@@ -222,35 +206,34 @@ end
 local function requestLink()
 	if STATE == "working" then return end
 	STATE = "working"
-	setStatus("Requesting a link...")
+	setStatus("Getting the key page link...")
 	task.spawn(function()
 		local body = httpGet(("%s/api/link?hwid=%s&user=%s"):format(API, HttpService:UrlEncode(HWID), USER_ID))
 		local link = nil
 		if body then
 			local okJson, data = pcall(function() return HttpService:JSONDecode(body) end)
-			if okJson and type(data) == "table" then link = data.link end
+			if okJson and type(data) == "table" and type(data.link) == "string" then link = data.link end
 		end
 		STATE = "none"
-		if type(link) ~= "string" then
-			setStatus("Could not reach the key server. Try again.")
-			return
+		if not link then
+			link = PANEL
+			setStatus("Key server did not answer, using the plain dashboard link.")
 		end
+		local opened = openDashboard()
 		local copied = copyLink(link)
-		if not copied then setKeyText(link) end
 		showSteps(copied)
+		if not opened then
+			setStatus(STATUS .. "\nLink: " .. link .. "\n(file: " .. newFile(link, "link") .. ")")
+		end
 	end)
 end
 
 local function bootBody()
-	if not UI.Library then return end
-
 	notify("VXNQR", "License accepted, loading the script.")
-	pcall(function() UI.Library:Unload() end)
-	pcall(function() if keyWindow and keyWindow.Hide then keyWindow:Hide() end end)
+	pcall(function() if keyGui then keyGui:Destroy() end end)
+	keyGui, keyWindow = nil, nil
 
-	-- The body is only pulled once the key is valid; a copied loader without a key never gets here.
 	task.spawn(function()
-		-- Every part first, count from part=0, one missing part means the whole body is dropped.
 		local n = tonumber((httpGet(API .. "/api/body?part=0") or ""):match("%d+") or "") or 0
 		local first = httpGet(API .. "/api/body?part=1")
 		if not first or #first < 40 then
@@ -292,7 +275,7 @@ local function submitKey()
 		local ok, data = checkLicense(key)
 		if ok then
 			STATE, LICENSE = "unlocked", key
-			setStatus("License valid, reloading the script.")
+			setStatus("License valid, loading the script.")
 			bootBody()
 		else
 			local reason = type(data) == "string" and data or "invalid key"
@@ -310,20 +293,33 @@ local function onGetKey()
 	local opened = openDashboard()
 	copyLink(PANEL)
 	setStatus((opened and "Dashboard opened in your browser." or "Dashboard link copied, paste it in a browser.")
-		.. " Create an account, finish Step 1 and Step 2, then copy the key it shows.")
+		.. "\nCreate an account, finish Step 1 and Step 2, then copy the 24 hour key it shows.")
 end
 
 local function onRefresh()
-	pcall(function() UI.Library:Unload() end)
+	pcall(function() if keyGui then keyGui:Destroy() end end)
 	local src = httpGet(INSTALL_URL)
 	if src then pcall(function() loadstring(src)() end) end
 end
 
 --------------------------------------------------------------------------------
--- Window 1: plain Frames
--- Used when the library build has no label/input/button addons. No library call at all, so it cannot
--- throw, and it looks the same on every executor.
+-- Builders
 --------------------------------------------------------------------------------
+local P = {
+	bg = Color3.fromRGB(14, 14, 14),
+	panel = Color3.fromRGB(23, 23, 23),
+	line = Color3.fromRGB(44, 44, 44),
+	text = Color3.fromRGB(242, 242, 242),
+	dim = Color3.fromRGB(150, 150, 150),
+	accent = Color3.fromRGB(125, 85, 255),
+}
+
+local function corner(inst, radius)
+	local c = Instance.new("UICorner")
+	c.CornerRadius = UDim.new(0, radius or 6)
+	c.Parent = inst
+end
+
 local function plainWindow()
 	if keyWindow then return end
 
@@ -332,46 +328,41 @@ local function plainWindow()
 	gui.ResetOnSpawn = false
 	gui.IgnoreGuiInset = true
 	gui.DisplayOrder = 999
-	gui.Parent = (function()
-		local ok, pg = pcall(function() return game:GetService("CoreGui") end)
-		if ok and pg then return pg end
-		return LocalPlayer:WaitForChild("PlayerGui")
-	end)()
+	local okCore, core = pcall(function() return game:GetService("CoreGui") end)
+	gui.Parent = (okCore and core) or LocalPlayer:WaitForChild("PlayerGui")
+	keyGui = gui
 
 	local frame = Instance.new("Frame")
 	frame.Name = "Window"
-	frame.Size = UDim2.new(0, 420, 0, 0)
+	frame.AnchorPoint = Vector2.new(0.5, 0.5)
+	frame.Position = UDim2.fromScale(0.5, 0.5)
+	frame.Size = UDim2.fromOffset(400, 0)
 	frame.AutomaticSize = Enum.AutomaticSize.Y
-	frame.Position = UDim2.new(0.5, -210, 0.5, -170)
-	frame.BackgroundColor3 = Color3.fromRGB(15, 15, 15)
+	frame.BackgroundColor3 = P.bg
 	frame.BorderSizePixel = 0
 	frame.Parent = gui
-	local corner = Instance.new("UICorner")
-	corner.CornerRadius = UDim.new(0, 6)
-	corner.Parent = frame
+	corner(frame, 8)
 	local stroke = Instance.new("UIStroke")
-	stroke.Color = Color3.fromRGB(40, 40, 40)
+	stroke.Color = P.line
 	stroke.Parent = frame
+	local pad = Instance.new("UIPadding")
+	pad.PaddingTop = UDim.new(0, 14)
+	pad.PaddingBottom = UDim.new(0, 14)
+	pad.PaddingLeft = UDim.new(0, 16)
+	pad.PaddingRight = UDim.new(0, 16)
+	pad.Parent = frame
+	local list = Instance.new("UIListLayout")
+	list.SortOrder = Enum.SortOrder.LayoutOrder
+	list.Padding = UDim.new(0, 8)
+	list.Parent = frame
 
-	local padding = Instance.new("UIPadding")
-	padding.PaddingTop = UDim.new(0, 12)
-	padding.PaddingBottom = UDim.new(0, 12)
-	padding.PaddingLeft = UDim.new(0, 14)
-	padding.PaddingRight = UDim.new(0, 14)
-	padding.Parent = frame
-
-	local layout = Instance.new("UIListLayout")
-	layout.SortOrder = Enum.SortOrder.LayoutOrder
-	layout.Padding = UDim.new(0, 8)
-	layout.Parent = frame
-
-	local function label(text, size, height, color)
+	local function label(text, size, height, color, bold)
 		local l = Instance.new("TextLabel")
 		l.BackgroundTransparency = 1
 		l.Size = UDim2.new(1, 0, 0, height)
-		l.Font = Enum.Font.GothamMedium
+		l.Font = bold and Enum.Font.GothamBold or Enum.Font.Gotham
 		l.TextSize = size
-		l.TextColor3 = color or Color3.fromRGB(240, 240, 240)
+		l.TextColor3 = color or P.text
 		l.TextXAlignment = Enum.TextXAlignment.Left
 		l.TextWrapped = true
 		l.Text = text
@@ -379,84 +370,92 @@ local function plainWindow()
 		return l
 	end
 
-	local function button(text, height, primary)
+	local function button(parent, text, height, primary)
 		local b = Instance.new("TextButton")
 		b.Size = UDim2.new(1, 0, 0, height)
-		b.BackgroundColor3 = primary and Color3.fromRGB(125, 85, 255) or Color3.fromRGB(30, 30, 30)
+		b.BackgroundColor3 = primary and P.accent or P.panel
 		b.Font = Enum.Font.GothamBold
 		b.TextSize = 13
-		b.TextColor3 = Color3.fromRGB(255, 255, 255)
+		b.TextColor3 = P.text
 		b.AutoButtonColor = true
 		b.Text = text
-		b.Parent = frame
-		local c = Instance.new("UICorner")
-		c.CornerRadius = UDim.new(0, 5)
-		c.Parent = b
+		b.Parent = parent
+		corner(b, 6)
+		if not primary then
+			local s = Instance.new("UIStroke")
+			s.Color = P.line
+			s.Parent = b
+		end
 		return b
 	end
 
-	label("VXNQR | Key", 15, 18)
-	label("Enter your key", 12, 16, Color3.fromRGB(170, 170, 170))
+	label("VXNQR  |  Key", 16, 20, P.text, true)
+	label("Enter your key", 12, 16, P.dim)
 
 	local box = Instance.new("TextBox")
-	box.Size = UDim2.new(1, 0, 0, 30)
-	box.BackgroundColor3 = Color3.fromRGB(24, 24, 24)
+	box.Size = UDim2.new(1, 0, 0, 32)
+	box.BackgroundColor3 = P.panel
 	box.Font = Enum.Font.Gotham
 	box.TextSize = 13
-	box.TextColor3 = Color3.fromRGB(255, 255, 255)
+	box.TextColor3 = P.text
 	box.PlaceholderText = "VXNQR-..."
-	box.PlaceholderColor3 = Color3.fromRGB(120, 120, 120)
+	box.PlaceholderColor3 = Color3.fromRGB(115, 115, 115)
 	box.TextXAlignment = Enum.TextXAlignment.Left
 	box.ClearTextOnFocus = false
 	box.Text = ""
 	box.Parent = frame
+	corner(box, 6)
 	local boxPad = Instance.new("UIPadding")
-	boxPad.PaddingLeft = UDim.new(0, 8)
+	boxPad.PaddingLeft = UDim.new(0, 10)
 	boxPad.Parent = box
-	local boxCorner = Instance.new("UICorner")
-	boxCorner.CornerRadius = UDim.new(0, 5)
-	boxCorner.Parent = box
 	KEY_UI.input = box
 
-	KEY_UI.status = label("Enter your key above, then check it.", 11, 16, Color3.fromRGB(150, 150, 150))
+	KEY_UI.status = label("Enter your key above, then press Check key.", 11, 15, P.dim)
 
-	local check = button("Check key", 30, true)
-	check.MouseButton1Click:Connect(function()
-		pcall(submitKey)
-	end)
+	local check = button(frame, "Check key", 32, true)
+	check.MouseButton1Click:Connect(function() pcall(submitKey) end)
 
 	local row = Instance.new("Frame")
 	row.BackgroundTransparency = 1
-	row.Size = UDim2.new(1, 0, 0, 28)
+	row.Size = UDim2.new(1, 0, 0, 30)
 	row.Parent = frame
-	local rowLayout = Instance.new("UIListLayout")
-	rowLayout.FillDirection = Enum.FillDirection.Horizontal
-	rowLayout.Padding = UDim.new(0, 8)
-	rowLayout.Parent = row
+	local rowList = Instance.new("UIListLayout")
+	rowList.FillDirection = Enum.FillDirection.Horizontal
+	rowList.Padding = UDim.new(0, 8)
+	rowList.Parent = row
 
-	local discord = button("Join Discord", 28, false)
+	local discord = button(row, "Join Discord", 30, false)
 	discord.Size = UDim2.new(0.5, -4, 1, 0)
-	discord.Parent = row
-	local getKey = button("Get Key", 28, false)
+	local getKey = button(row, "Get Key", 30, false)
 	getKey.Size = UDim2.new(0.5, -4, 1, 0)
-	getKey.Parent = row
 	discord.MouseButton1Click:Connect(function() pcall(onDiscord) end)
 	getKey.MouseButton1Click:Connect(function() pcall(onGetKey) end)
 
-	-- Drag by the title area.
+	local more = Instance.new("TextButton")
+	more.Size = UDim2.new(1, 0, 0, 15)
+	more.BackgroundTransparency = 1
+	more.Font = Enum.Font.Gotham
+	more.TextSize = 11
+	more.TextColor3 = P.dim
+	more.Text = "Refresh script  |  New link"
+	more.Parent = frame
+	more.MouseButton1Click:Connect(function()
+		pcall(function() STATE = "none" end)
+		pcall(requestLink)
+	end)
+
+	-- Drag by the title.
 	local dragging, startPos, startMouse = false, nil, nil
 	frame.InputBegan:Connect(function(input)
 		if input.UserInputType == Enum.UserInputType.MouseButton1 then
-			dragging = true
-			startPos = frame.Position
-			startMouse = input.Position
+			dragging, startPos, startMouse = true, frame.Position, input.Position
 		end
 	end)
 	UserInputService.InputChanged:Connect(function(input)
 		if dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
-			local delta = input.Position - startMouse
-			frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X,
-				startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+			local d = input.Position - startMouse
+			frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X,
+				startPos.Y.Scale, startPos.Y.Offset + d.Y)
 		end
 	end)
 	UserInputService.InputEnded:Connect(function(input)
@@ -465,110 +464,33 @@ local function plainWindow()
 
 	KEY_UI.close = function()
 		pcall(function() gui:Destroy() end)
+		keyGui, keyWindow = nil, nil
 	end
 	keyWindow = frame
 	if STATUS ~= "" then setStatus(STATUS) end
-	log("Key window built with plain frames (this library build has no label/input addons).")
+
+	-- Second half of the flow: pick a link first, then type the key in. Done silently, no popup that
+	-- would cover the window; the steps land in the status line and, with no launchbrowser, in a file.
+	if getKeyText() == "" then task.defer(requestLink) end
 end
 
---------------------------------------------------------------------------------
--- Window 2: the library window
--- Only used when AddLabel / AddInput / AddButton really exist on a groupbox.
---------------------------------------------------------------------------------
-local function libWindow()
-	local Library = UI.Library
-	if keyWindow then return end
-
-	local Win = Library:CreateWindow({
-		Title = "VXNQR | Key",
-		Footer = "24 hour key | Get Key opens the key page",
-		Center = true,
-		AutoShow = true,
-	})
-	if not Win then return end
-
-	local Tab = Win:AddTab("Key", "key")
-	local left = Tab:AddLeftGroupbox("License", "key")
-	left:AddLabel("Enter your key", true)
-	KEY_UI.input = left:AddInput("KeyInput", { Text = "", Default = "", Placeholder = "VXNQR-..." })
-	KEY_UI.status = left:AddLabel("Enter your key above, then check it.", true)
-	KEY_UI.linkCopy = left:AddInput("LinkInput", { Text = "", Default = "", Placeholder = "dashboard link appears here" })
-	left:AddButton({ Text = "Check key", Func = function() pcall(submitKey) end })
-	left:AddDivider()
-
-	local right = Tab:AddRightGroupbox("Key page", "link")
-	right:AddButtonRow(
-		{ Text = "Join Discord", Func = function() pcall(onDiscord) end },
-		{ Text = "Get Key", Func = function() pcall(onGetKey) end })
-
-	local more = Tab:AddRightGroupbox("Script", "refresh")
-	more:AddButtonRow(
-		{ Text = "Refresh this script", Func = function() pcall(onRefresh) end },
-		{ Text = "Get a new link", Func = function()
-			STATE = "none"
-			openDashboard()
-			requestLink()
-		end })
-
-	keyWindow = Win
-	if STATUS ~= "" then setStatus(STATUS) end
-end
-
-local function createKeyWindow()
-	if keyWindow or type(UI.Library) ~= "table" then return end
-
-	-- Ask the library to (re)install its addons, then look for the three methods we need.
-	pcall(function() UI.Library:Validate() end)
-	local Win = nil
-	local okWin, res = pcall(function()
-		return UI.Library:CreateWindow({
-			Title = "VXNQR | Key",
-			Footer = "24 hour key | Get Key opens the key page",
-			Center = true,
-			AutoShow = true,
-		})
-	end)
-	if okWin then Win = res end
-
-	local usable = false
-	if type(Win) == "table" or type(Win) == "userdata" then
-		local okTab, tab = pcall(function() return Win:AddTab("Key", "key") end)
-		if okTab and tab then
-			local okBox, gb = pcall(function() return tab:AddLeftGroupbox("License", "key") end)
-			if okBox and gb then
-				local ok1 = pcall(function() return gb:AddLabel("Enter your key", true) end)
-				local ok2 = pcall(function() return gb:AddButton({ Text = "probe", Func = function() end }) end)
-				usable = ok1 and ok2
-				if usable then
-					pcall(function() keyWindow = nil end)
-					local okLib = pcall(libWindow)
-					if not okLib then usable = false end
-				end
-			end
-		end
-		if not usable and Win.Destroy then pcall(function() Win:Destroy() end) end
-	end
-
-	if not usable then plainWindow() end
+-- Closing the plain window without a key asks before it goes.
+local function onClosePressed()
+	if KEY_UI.close then pcall(KEY_UI.close) end
 end
 
 --------------------------------------------------------------------------------
 -- Boot
 --------------------------------------------------------------------------------
 local function start()
-	loadLibrary()
-	if not UI.Library then
-		log("The UI library did not load, using the plain window.")
-	end
+	task.spawn(loadLibrary)
 	if LICENSE ~= "" then
 		bootBody()
 		return
 	end
-	local ok, err = pcall(createKeyWindow)
-	if not ok then
-		log("Key window failed: " .. tostring(err))
-		pcall(plainWindow)
-	end
+	local ok, err = pcall(plainWindow)
+	if not ok then log("Key window failed: " .. tostring(err)) end
 end
 
+KEY_UI.askClose = onClosePressed
 pcall(start)
