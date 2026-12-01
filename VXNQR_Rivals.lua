@@ -1,16 +1,15 @@
 -- VXNQR_Rivals.lua
 -- Loader for the VXNQR Rivals toolkit. Luau, client-side, executor required. NOT run here.
--- This file is the only thing on GitHub: it opens the key window, validates the 24 hour key against the
+-- This file is the only thing on GitHub: it opens a key window, validates the 24 hour key against the
 -- Worker, and only then pulls the split, obfuscated tool body from the Worker and runs it.
 -- Nothing is registered before the license is valid: a copied file with the license block stripped
 -- loads the window and stops, it never installs a hook or a render step.
 --
 -- THE KEY WINDOW IS BUILT FROM PLAIN FRAMES, NOT FROM THE LIBRARY.
 -- This library build attaches CreateWindow and AddTab, but not AddLabel / AddInput / AddButton, so a
--- library window comes out half built (squashed, half in a tab, boxes missing). The key window is
--- therefore plain ScreenGui + Frame + TextBox + TextButton, and the library object is still loaded
--- only to Unload it and to send notifications through Notify. No library call builds the key window,
--- so nothing here can throw the "missing method" error again.
+-- library window comes out half built (squashed in a tab, boxes and buttons missing, an empty window
+-- left behind). The key window is therefore plain ScreenGui + Frame + TextBox + TextButton, with fixed
+-- heights and spaced rows, and the library object is loaded only to send notifications.
 
 --------------------------------------------------------------------------------
 -- Constants
@@ -71,9 +70,9 @@ local function copyLink(link)
 	return (pcall(setclipboard, link))
 end
 
-local function newFile(text, baseName)
+local function newFile(text, suffix)
 	if type(writefile) ~= "function" then return "" end
-	local path = "VXNQR_" .. baseName .. ".txt"
+	local path = "VXNQR_" .. suffix .. ".txt"
 	local ok = pcall(writefile, path, text)
 	if not ok then return "" end
 	return path
@@ -215,15 +214,19 @@ local function requestLink()
 			if okJson and type(data) == "table" and type(data.link) == "string" then link = data.link end
 		end
 		STATE = "none"
+		local fallback = false
 		if not link then
 			link = PANEL
-			setStatus("Key server did not answer, using the plain dashboard link.")
+			fallback = true
 		end
 		local opened = openDashboard()
 		local copied = copyLink(link)
 		showSteps(copied)
+		if fallback then
+			setStatus(STATUS .. "\nKey server did not answer, plain dashboard link used.")
+		end
 		if not opened then
-			setStatus(STATUS .. "\nLink: " .. link .. "\n(file: " .. newFile(link, "link") .. ")")
+			setStatus(STATUS .. "\n" .. link)
 		end
 	end)
 end
@@ -234,18 +237,18 @@ local function bootBody()
 	keyGui, keyWindow = nil, nil
 
 	task.spawn(function()
-		local n = tonumber((httpGet(API .. "/api/body?part=0") or ""):match("%d+") or "") or 0
+		local count = tonumber((httpGet(API .. "/api/body?part=0") or ""):match("%d+") or "") or 0
 		local first = httpGet(API .. "/api/body?part=1")
 		if not first or #first < 40 then
 			notify("VXNQR", "License valid but the body did not come through. Check the Worker deploy.")
 			return
 		end
 		local parts = { first }
-		if n >= 2 then
-			for i = 2, n do
+		if count >= 2 then
+			for i = 2, count do
 				local p = httpGet(API .. "/api/body?part=" .. i)
 				if not p or #p < 40 then
-					notify("VXNQR", ("Body chunk %d of %d did not come through."):format(i, n))
+					notify("VXNQR", ("Body chunk %d of %d did not come through."):format(i, count))
 					return
 				end
 				parts[i] = p
@@ -285,15 +288,20 @@ local function submitKey()
 end
 
 local function onDiscord()
-	copyLink(DISCORD_URL)
-	notify("Discord", "Link copied: " .. DISCORD_URL)
+	if copyLink(DISCORD_URL) then
+		notify("Discord", "Link copied: " .. DISCORD_URL)
+	else
+		notify("Discord", DISCORD_URL)
+	end
 end
 
 local function onGetKey()
+	if STATE == "working" then return end
 	local opened = openDashboard()
-	copyLink(PANEL)
+	local copied = copyLink(PANEL)
 	setStatus((opened and "Dashboard opened in your browser." or "Dashboard link copied, paste it in a browser.")
 		.. "\nCreate an account, finish Step 1 and Step 2, then copy the 24 hour key it shows.")
+	if not opened and not copied then setStatus(STATUS .. "\n" .. PANEL) end
 end
 
 local function onRefresh()
@@ -303,16 +311,22 @@ local function onRefresh()
 end
 
 --------------------------------------------------------------------------------
--- Builders
+-- Plain key window
 --------------------------------------------------------------------------------
-local P = {
+local C = {
 	bg = Color3.fromRGB(14, 14, 14),
-	panel = Color3.fromRGB(23, 23, 23),
-	line = Color3.fromRGB(44, 44, 44),
+	panel = Color3.fromRGB(26, 26, 26),
+	line = Color3.fromRGB(48, 48, 48),
 	text = Color3.fromRGB(242, 242, 242),
 	dim = Color3.fromRGB(150, 150, 150),
 	accent = Color3.fromRGB(125, 85, 255),
 }
+
+local WIDTH, PADX = 384, 14
+local BORDER, GAP = 2, 6
+-- Height of every block, top to bottom. Fixed, so the window never depends on text measurement.
+local H = { title = 22, gap = 8, caption = 14, input = 30, gap2 = 6, check = 30, gap3 = 8, row = 28, more = 14 }
+local TOTAL = BORDER * 2 + H.title + H.gap + H.caption + H.input + H.gap2 + H.check + H.gap3 + H.row + H.gap3 + H.more
 
 local function corner(inst, radius)
 	local c = Instance.new("UICorner")
@@ -336,117 +350,144 @@ local function plainWindow()
 	frame.Name = "Window"
 	frame.AnchorPoint = Vector2.new(0.5, 0.5)
 	frame.Position = UDim2.fromScale(0.5, 0.5)
-	frame.Size = UDim2.fromOffset(400, 0)
-	frame.AutomaticSize = Enum.AutomaticSize.Y
-	frame.BackgroundColor3 = P.bg
+	frame.Size = UDim2.fromOffset(WIDTH, TOTAL)
+	frame.BackgroundColor3 = C.bg
 	frame.BorderSizePixel = 0
 	frame.Parent = gui
 	corner(frame, 8)
 	local stroke = Instance.new("UIStroke")
-	stroke.Color = P.line
+	stroke.Color = C.line
 	stroke.Parent = frame
+
 	local pad = Instance.new("UIPadding")
-	pad.PaddingTop = UDim.new(0, 14)
-	pad.PaddingBottom = UDim.new(0, 14)
-	pad.PaddingLeft = UDim.new(0, 16)
-	pad.PaddingRight = UDim.new(0, 16)
+	pad.PaddingTop = UDim.new(0, BORDER)
+	pad.PaddingBottom = UDim.new(0, BORDER)
+	pad.PaddingLeft = UDim.new(0, PADX)
+	pad.PaddingRight = UDim.new(0, PADX)
 	pad.Parent = frame
-	local list = Instance.new("UIListLayout")
-	list.SortOrder = Enum.SortOrder.LayoutOrder
-	list.Padding = UDim.new(0, 8)
-	list.Parent = frame
 
-	local function label(text, size, height, color, bold)
-		local l = Instance.new("TextLabel")
-		l.BackgroundTransparency = 1
-		l.Size = UDim2.new(1, 0, 0, height)
-		l.Font = bold and Enum.Font.GothamBold or Enum.Font.Gotham
-		l.TextSize = size
-		l.TextColor3 = color or P.text
-		l.TextXAlignment = Enum.TextXAlignment.Left
-		l.TextWrapped = true
-		l.Text = text
-		l.Parent = frame
-		return l
+	local y = BORDER
+	local function place(inst, height)
+		inst.Position = UDim2.fromOffset(0, y)
+		inst.Size = UDim2.new(1, 0, 0, height)
+		y = y + height + GAP
+		inst.Parent = frame
+		return inst
 	end
 
-	local function button(parent, text, height, primary)
-		local b = Instance.new("TextButton")
-		b.Size = UDim2.new(1, 0, 0, height)
-		b.BackgroundColor3 = primary and P.accent or P.panel
-		b.Font = Enum.Font.GothamBold
-		b.TextSize = 13
-		b.TextColor3 = P.text
-		b.AutoButtonColor = true
-		b.Text = text
-		b.Parent = parent
-		corner(b, 6)
-		if not primary then
-			local s = Instance.new("UIStroke")
-			s.Color = P.line
-			s.Parent = b
-		end
-		return b
-	end
+	local title = Instance.new("TextLabel")
+	title.BackgroundTransparency = 1
+	title.Font = Enum.Font.GothamBold
+	title.TextSize = 15
+	title.TextColor3 = C.text
+	title.TextXAlignment = Enum.TextXAlignment.Left
+	title.Text = "VXNQR  |  Key"
+	place(title, H.title)
+	y = y + H.gap - GAP
 
-	label("VXNQR  |  Key", 16, 20, P.text, true)
-	label("Enter your key", 12, 16, P.dim)
+	local caption = Instance.new("TextLabel")
+	caption.BackgroundTransparency = 1
+	caption.Font = Enum.Font.Gotham
+	caption.TextSize = 12
+	caption.TextColor3 = C.dim
+	caption.TextXAlignment = Enum.TextXAlignment.Left
+	caption.Text = "Enter your key"
+	place(caption, H.caption)
 
 	local box = Instance.new("TextBox")
-	box.Size = UDim2.new(1, 0, 0, 32)
-	box.BackgroundColor3 = P.panel
+	box.BackgroundColor3 = C.panel
 	box.Font = Enum.Font.Gotham
 	box.TextSize = 13
-	box.TextColor3 = P.text
+	box.TextColor3 = C.text
 	box.PlaceholderText = "VXNQR-..."
 	box.PlaceholderColor3 = Color3.fromRGB(115, 115, 115)
 	box.TextXAlignment = Enum.TextXAlignment.Left
 	box.ClearTextOnFocus = false
 	box.Text = ""
-	box.Parent = frame
+	place(box, H.input)
 	corner(box, 6)
 	local boxPad = Instance.new("UIPadding")
 	boxPad.PaddingLeft = UDim.new(0, 10)
+	boxPad.PaddingRight = UDim.new(0, 10)
 	boxPad.Parent = box
 	KEY_UI.input = box
+	y = y + H.gap2 - GAP
 
-	KEY_UI.status = label("Enter your key above, then press Check key.", 11, 15, P.dim)
-
-	local check = button(frame, "Check key", 32, true)
+	local check = Instance.new("TextButton")
+	check.BackgroundColor3 = C.accent
+	check.Font = Enum.Font.GothamBold
+	check.TextSize = 13
+	check.TextColor3 = C.text
+	check.AutoButtonColor = true
+	check.Text = "Check key"
+	place(check, H.check)
+	corner(check, 6)
 	check.MouseButton1Click:Connect(function() pcall(submitKey) end)
+	y = y + H.gap3 - GAP
 
+	local rowY = y
+	local half = (WIDTH - PADX * 2 - GAP) / 2
 	local row = Instance.new("Frame")
 	row.BackgroundTransparency = 1
-	row.Size = UDim2.new(1, 0, 0, 30)
+	row.Position = UDim2.fromOffset(0, rowY)
+	row.Size = UDim2.new(1, 0, 0, H.row)
 	row.Parent = frame
-	local rowList = Instance.new("UIListLayout")
-	rowList.FillDirection = Enum.FillDirection.Horizontal
-	rowList.Padding = UDim.new(0, 8)
-	rowList.Parent = row
+	y = y + H.row + GAP
 
-	local discord = button(row, "Join Discord", 30, false)
-	discord.Size = UDim2.new(0.5, -4, 1, 0)
-	local getKey = button(row, "Get Key", 30, false)
-	getKey.Size = UDim2.new(0.5, -4, 1, 0)
+	local function rowButton(text, x)
+		local b = Instance.new("TextButton")
+		b.BackgroundColor3 = C.panel
+		b.Font = Enum.Font.GothamBold
+		b.TextSize = 12
+		b.TextColor3 = C.text
+		b.AutoButtonColor = true
+		b.Text = text
+		b.Position = UDim2.fromOffset(x, 0)
+		b.Size = UDim2.fromOffset(half, H.row)
+		b.Parent = row
+		corner(b, 6)
+		local s = Instance.new("UIStroke")
+		s.Color = C.line
+		s.Parent = b
+		return b
+	end
+
+	local discord = rowButton("Join Discord", 0)
 	discord.MouseButton1Click:Connect(function() pcall(onDiscord) end)
+	local getKey = rowButton("Get Key", half + GAP)
 	getKey.MouseButton1Click:Connect(function() pcall(onGetKey) end)
 
 	local more = Instance.new("TextButton")
-	more.Size = UDim2.new(1, 0, 0, 15)
 	more.BackgroundTransparency = 1
 	more.Font = Enum.Font.Gotham
 	more.TextSize = 11
-	more.TextColor3 = P.dim
+	more.TextColor3 = C.dim
 	more.Text = "Refresh script  |  New link"
-	more.Parent = frame
+	place(more, H.more)
 	more.MouseButton1Click:Connect(function()
-		pcall(function() STATE = "none" end)
+		pcall(onRefresh)
 		pcall(requestLink)
 	end)
 
-	-- Drag by the title.
+	-- Status lines grow downward from the last row; the window itself keeps its fixed height.
+	local status = Instance.new("TextLabel")
+	status.BackgroundTransparency = 1
+	status.Font = Enum.Font.Gotham
+	status.TextSize = 11
+	status.TextColor3 = C.dim
+	status.TextXAlignment = Enum.TextXAlignment.Left
+	status.TextYAlignment = Enum.TextYAlignment.Top
+	status.TextWrapped = true
+	status.AutomaticSize = Enum.AutomaticSize.Y
+	status.Size = UDim2.new(1, 0, 0, 0)
+	status.Position = UDim2.fromOffset(0, TOTAL - BORDER + 2)
+	status.Text = ""
+	status.Parent = frame
+	KEY_UI.status = status
+
+	-- Drag by the title bar.
 	local dragging, startPos, startMouse = false, nil, nil
-	frame.InputBegan:Connect(function(input)
+	title.InputBegan:Connect(function(input)
 		if input.UserInputType == Enum.UserInputType.MouseButton1 then
 			dragging, startPos, startMouse = true, frame.Position, input.Position
 		end
@@ -466,17 +507,9 @@ local function plainWindow()
 		pcall(function() gui:Destroy() end)
 		keyGui, keyWindow = nil, nil
 	end
-	keyWindow = frame
-	if STATUS ~= "" then setStatus(STATUS) end
 
-	-- Second half of the flow: pick a link first, then type the key in. Done silently, no popup that
-	-- would cover the window; the steps land in the status line and, with no launchbrowser, in a file.
+	-- Ask for the real link straight away, silently: no popup that would cover the window.
 	if getKeyText() == "" then task.defer(requestLink) end
-end
-
--- Closing the plain window without a key asks before it goes.
-local function onClosePressed()
-	if KEY_UI.close then pcall(KEY_UI.close) end
 end
 
 --------------------------------------------------------------------------------
@@ -492,5 +525,4 @@ local function start()
 	if not ok then log("Key window failed: " .. tostring(err)) end
 end
 
-KEY_UI.askClose = onClosePressed
 pcall(start)
