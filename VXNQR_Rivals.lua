@@ -7,15 +7,16 @@
 --
 -- THE KEY WINDOW IS BUILT FROM PLAIN FRAMES, NOT FROM THE LIBRARY.
 -- This library build attaches CreateWindow and AddTab, but not AddLabel / AddInput / AddButton, so a
--- library window comes out half built (squashed in a tab, boxes and buttons missing, an empty window
--- left behind). The key window is therefore plain ScreenGui + Frame + TextBox + TextButton, with fixed
--- heights and spaced rows, and the library object is loaded only to send notifications.
+-- library window comes out half built. The key window is therefore plain ScreenGui + Frame + TextBox +
+-- TextButton, everything sized from one WINDOW_TOP number so the frame grows with its content instead of
+-- cutting the bottom row off, and it opens high on screen so the game's own buttons stay clear.
+-- The library object is loaded only to send notifications.
 
 --------------------------------------------------------------------------------
 -- Constants
 --------------------------------------------------------------------------------
 local API = "https://vxnqr-keys.sub2unlock.workers.dev"   -- key server (Cloudflare Worker + D1)
-local PANEL = "https://vxnqr-keys.sub2unlock.workers.dev"  -- dashboard: signup, Step 1, Step 2, key
+local PANEL = "https://vxnqr-keys.sub2unlock.workers.dev" -- dashboard: signup, Step 1, Step 2, key
 local DISCORD_URL = "https://discord.gg/993fkPEpTU"
 local INSTALL_URL = "https://raw.githubusercontent.com/verseplayzxd-droid/VXNQR/main/VXNQR_Rivals.lua"
 local LIB_URL = "https://raw.githubusercontent.com/deividcomsono/Obsidian/refs/heads/main/Library.lua"
@@ -68,14 +69,6 @@ end
 local function copyLink(link)
 	if type(setclipboard) ~= "function" then return false end
 	return (pcall(setclipboard, link))
-end
-
-local function newFile(text, suffix)
-	if type(writefile) ~= "function" then return "" end
-	local path = "VXNQR_" .. suffix .. ".txt"
-	local ok = pcall(writefile, path, text)
-	if not ok then return "" end
-	return path
 end
 
 local function hwid()
@@ -310,6 +303,10 @@ local function onRefresh()
 	if src then pcall(function() loadstring(src)() end) end
 end
 
+local function onNewLink()
+	task.spawn(requestLink)
+end
+
 --------------------------------------------------------------------------------
 -- Plain key window
 --------------------------------------------------------------------------------
@@ -322,16 +319,39 @@ local C = {
 	accent = Color3.fromRGB(125, 85, 255),
 }
 
+-- Window geometry. Every block height lives in H and the frame height is TOTAL, so nothing is cut.
 local WIDTH, PADX = 384, 14
 local BORDER, GAP = 2, 6
--- Height of every block, top to bottom. Fixed, so the window never depends on text measurement.
-local H = { title = 22, gap = 8, caption = 14, input = 30, gap2 = 6, check = 30, gap3 = 8, row = 28, more = 14 }
-local TOTAL = BORDER * 2 + H.title + H.gap + H.caption + H.input + H.gap2 + H.check + H.gap3 + H.row + H.gap3 + H.more
+local H = { title = 22, lead = 18, caption = 14, input = 30, check = 30, row = 28, more = 16 }
+local STEP_TITLE = H.title + GAP
+
+local CONTENT = BORDER
+	+ H.title + GAP
+	+ H.lead
+	+ H.caption + 4 + H.input + GAP
+	+ H.check + GAP
+	+ H.row + GAP
+	+ H.more
+	+ BORDER
+local TOTAL = CONTENT + 132 -- room for the status text block under the buttons
+
+-- Anchored just above the middle: clear of the launcher bar and the game's Play / joystick buttons.
+local WINDOW_TOP = 0.42
 
 local function corner(inst, radius)
 	local c = Instance.new("UICorner")
 	c.CornerRadius = UDim.new(0, radius or 6)
 	c.Parent = inst
+end
+
+local function addPadding(inst, left, right, top, bottom)
+	local pad = Instance.new("UIPadding")
+	pad.PaddingLeft = UDim.new(0, left or 0)
+	pad.PaddingRight = UDim.new(0, right or 0)
+	pad.PaddingTop = UDim.new(0, top or 0)
+	pad.PaddingBottom = UDim.new(0, bottom or 0)
+	pad.Parent = inst
+	return pad
 end
 
 local function plainWindow()
@@ -348,8 +368,8 @@ local function plainWindow()
 
 	local frame = Instance.new("Frame")
 	frame.Name = "Window"
-	frame.AnchorPoint = Vector2.new(0.5, 0.5)
-	frame.Position = UDim2.fromScale(0.5, 0.5)
+	frame.Position = UDim2.fromScale(0.5, WINDOW_TOP)
+	frame.AnchorPoint = Vector2.new(0.5, 0)
 	frame.Size = UDim2.fromOffset(WIDTH, TOTAL)
 	frame.BackgroundColor3 = C.bg
 	frame.BorderSizePixel = 0
@@ -359,18 +379,14 @@ local function plainWindow()
 	stroke.Color = C.line
 	stroke.Parent = frame
 
-	local pad = Instance.new("UIPadding")
-	pad.PaddingTop = UDim.new(0, BORDER)
-	pad.PaddingBottom = UDim.new(0, BORDER)
-	pad.PaddingLeft = UDim.new(0, PADX)
-	pad.PaddingRight = UDim.new(0, PADX)
-	pad.Parent = frame
+	local pad = addPadding(frame, PADX, PADX, BORDER, BORDER)
 
-	local y = BORDER
-	local function place(inst, height)
-		inst.Position = UDim2.fromOffset(0, y)
+	-- Blocks are placed from top to bottom by index, with the gap of the previous block added.
+	local top = 0
+	local function place(inst, height, gapAfter)
+		inst.Position = UDim2.fromOffset(0, top)
 		inst.Size = UDim2.new(1, 0, 0, height)
-		y = y + height + GAP
+		top = top + height + (gapAfter or GAP)
 		inst.Parent = frame
 		return inst
 	end
@@ -382,36 +398,31 @@ local function plainWindow()
 	title.TextColor3 = C.text
 	title.TextXAlignment = Enum.TextXAlignment.Left
 	title.Text = "VXNQR  |  Key"
-	place(title, H.title)
-	y = y + H.gap - GAP
+	place(title, H.title, GAP + 8)
 
-	local caption = Instance.new("TextLabel")
-	caption.BackgroundTransparency = 1
-	caption.Font = Enum.Font.Gotham
-	caption.TextSize = 12
-	caption.TextColor3 = C.dim
-	caption.TextXAlignment = Enum.TextXAlignment.Left
-	caption.Text = "Enter your key"
-	place(caption, H.caption)
+	local lead = Instance.new("TextLabel")
+	lead.BackgroundTransparency = 1
+	lead.Font = Enum.Font.Gotham
+	lead.TextSize = 12
+	lead.TextColor3 = C.dim
+	lead.TextXAlignment = Enum.TextXAlignment.Left
+	lead.Text = "Enter your key"
+	place(lead, H.caption, 4)
 
 	local box = Instance.new("TextBox")
 	box.BackgroundColor3 = C.panel
 	box.Font = Enum.Font.Gotham
 	box.TextSize = 13
 	box.TextColor3 = C.text
+	box.Text = ""
 	box.PlaceholderText = "VXNQR-..."
 	box.PlaceholderColor3 = Color3.fromRGB(115, 115, 115)
 	box.TextXAlignment = Enum.TextXAlignment.Left
 	box.ClearTextOnFocus = false
-	box.Text = ""
-	place(box, H.input)
+	place(box, H.input, GAP)
 	corner(box, 6)
-	local boxPad = Instance.new("UIPadding")
-	boxPad.PaddingLeft = UDim.new(0, 10)
-	boxPad.PaddingRight = UDim.new(0, 10)
-	boxPad.Parent = box
+	addPadding(box, 10, 10)
 	KEY_UI.input = box
-	y = y + H.gap2 - GAP
 
 	local check = Instance.new("TextButton")
 	check.BackgroundColor3 = C.accent
@@ -420,20 +431,17 @@ local function plainWindow()
 	check.TextColor3 = C.text
 	check.AutoButtonColor = true
 	check.Text = "Check key"
-	place(check, H.check)
+	place(check, H.check, GAP)
 	corner(check, 6)
 	check.MouseButton1Click:Connect(function() pcall(submitKey) end)
-	y = y + H.gap3 - GAP
 
-	local rowY = y
-	local half = (WIDTH - PADX * 2 - GAP) / 2
+	local rowTop = top
 	local row = Instance.new("Frame")
 	row.BackgroundTransparency = 1
-	row.Position = UDim2.fromOffset(0, rowY)
+	row.Position = UDim2.fromOffset(0, rowTop)
 	row.Size = UDim2.new(1, 0, 0, H.row)
 	row.Parent = frame
-	y = y + H.row + GAP
-
+	local half = (WIDTH - PADX * 2 - GAP) / 2
 	local function rowButton(text, x)
 		local b = Instance.new("TextButton")
 		b.BackgroundColor3 = C.panel
@@ -451,25 +459,34 @@ local function plainWindow()
 		s.Parent = b
 		return b
 	end
+	rowButton("Join Discord", 0).MouseButton1Click:Connect(function() pcall(onDiscord) end)
+	rowButton("Get Key", half + GAP).MouseButton1Click:Connect(function() pcall(onGetKey) end)
+	top = rowTop + H.row + GAP
 
-	local discord = rowButton("Join Discord", 0)
-	discord.MouseButton1Click:Connect(function() pcall(onDiscord) end)
-	local getKey = rowButton("Get Key", half + GAP)
-	getKey.MouseButton1Click:Connect(function() pcall(onGetKey) end)
-
-	local more = Instance.new("TextButton")
+	-- Refresh and New link are their own equal halves, so neither is squeezed against the edge.
+	local moreTop = top
+	local more = Instance.new("Frame")
 	more.BackgroundTransparency = 1
-	more.Font = Enum.Font.Gotham
-	more.TextSize = 11
-	more.TextColor3 = C.dim
-	more.Text = "Refresh script  |  New link"
-	place(more, H.more)
-	more.MouseButton1Click:Connect(function()
-		pcall(onRefresh)
-		pcall(requestLink)
-	end)
+	more.Position = UDim2.fromOffset(0, moreTop)
+	more.Size = UDim2.new(1, 0, 0, H.more)
+	more.Parent = frame
+	local function linkButton(text, x)
+		local b = Instance.new("TextButton")
+		b.BackgroundTransparency = 1
+		b.Font = Enum.Font.Gotham
+		b.TextSize = 11
+		b.TextColor3 = C.dim
+		b.AutoButtonColor = false
+		b.Text = text
+		b.Position = UDim2.fromOffset(x, 0)
+		b.Size = UDim2.fromOffset(half, H.more)
+		b.Parent = more
+		return b
+	end
+	linkButton("Refresh script", 0).MouseButton1Click:Connect(function() pcall(onRefresh) end)
+	linkButton("New link", half + GAP).MouseButton1Click:Connect(function() pcall(onNewLink) end)
 
-	-- Status lines grow downward from the last row; the window itself keeps its fixed height.
+	-- Status text sits under the buttons inside the frame, above the bottom padding.
 	local status = Instance.new("TextLabel")
 	status.BackgroundTransparency = 1
 	status.Font = Enum.Font.Gotham
@@ -478,9 +495,8 @@ local function plainWindow()
 	status.TextXAlignment = Enum.TextXAlignment.Left
 	status.TextYAlignment = Enum.TextYAlignment.Top
 	status.TextWrapped = true
-	status.AutomaticSize = Enum.AutomaticSize.Y
-	status.Size = UDim2.new(1, 0, 0, 0)
-	status.Position = UDim2.fromOffset(0, TOTAL - BORDER + 2)
+	status.Size = UDim2.new(1, 0, 0, TOTAL - CONTENT)
+	status.Position = UDim2.fromOffset(0, moreTop + H.more + GAP)
 	status.Text = ""
 	status.Parent = frame
 	KEY_UI.status = status
@@ -507,6 +523,7 @@ local function plainWindow()
 		pcall(function() gui:Destroy() end)
 		keyGui, keyWindow = nil, nil
 	end
+	keyWindow = frame
 
 	-- Ask for the real link straight away, silently: no popup that would cover the window.
 	if getKeyText() == "" then task.defer(requestLink) end
