@@ -118,9 +118,13 @@ end
 -- or cached response is rejected. Falls back to the query form when the executor has no request().
 local function checkLicense(key)
 	local url = API .. "/api/validate"
-	local payload = HttpService:JSONEncode({ nonce = NONCE, hwid = HWID, user = USER_ID })
+	-- GET first: it works on every executor and is the route the Worker answers without fuss. If the host
+	-- refuses it (some setups only take POST), the POST form is tried as the second route.
 	local body
-	if type(request) == "function" then
+	local okGet, got = pcall(httpGet, ("%s?key=%s&nonce=%s&hwid=%s&user=%s"):format(url,
+		HttpService:UrlEncode(key), NONCE, HttpService:UrlEncode(HWID), USER_ID))
+	if okGet and type(got) == "string" and got:find("{", 1, true) then body = got end
+	if not body and type(request) == "function" then
 		local ok, res = pcall(request, {
 			Url = url,
 			Method = "POST",
@@ -129,14 +133,12 @@ local function checkLicense(key)
 				["Content-Type"] = "application/json",
 				["Accept"] = "application/json",
 			},
-			Body = payload,
+			Body = HttpService:JSONEncode({ nonce = NONCE, hwid = HWID, user = USER_ID }),
 		})
-		if not ok or type(res) ~= "table" then return false, "network error" end
-		if type(res.StatusCode) == "number" and res.StatusCode >= 500 then return false, "server error" end
-		body = res.Body
-	else
-		body = httpGet(("%s?key=%s&nonce=%s&hwid=%s&user=%s"):format(url, HttpService:UrlEncode(key),
-			NONCE, HttpService:UrlEncode(HWID), USER_ID))
+		if ok and type(res) == "table" then
+			if type(res.StatusCode) == "number" and res.StatusCode >= 500 then return false, "server error" end
+			body = res.Body
+		end
 	end
 	if type(body) ~= "string" then return false, "network error" end
 	local okJson, data = pcall(function() return HttpService:JSONDecode(body) end)
