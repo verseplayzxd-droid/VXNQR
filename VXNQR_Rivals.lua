@@ -11,6 +11,12 @@
 -- TextButton, everything sized from one WINDOW_TOP number so the frame grows with its content instead of
 -- cutting the bottom row off, and it opens high on screen so the game's own buttons stay clear.
 -- The library object is loaded only to send notifications.
+--
+-- FIX (this version): loadLibrary() and bootBody() used to run as two independent task.spawn calls with
+-- no ordering between them. The key check often finishes before the library finishes downloading from
+-- GitHub, so bootBody() could hand the body chunk a CTX.Library that was still nil, and the body would
+-- crash the instant it called Library.Options[...] (e.g. inside refreshCustomNames). bootBody() now waits
+-- for the library load to actually finish (success or failure) before it builds CTX and runs the body.
 
 --------------------------------------------------------------------------------
 -- Constants
@@ -38,6 +44,10 @@ local LIB_URL = "https://raw.githubusercontent.com/deividcomsono/Obsidian/refs/h
 local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
 local UserInputService = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local Workspace = game:GetService("Workspace")
+local Lighting = game:GetService("Lighting")
+local VirtualUser = game:GetService("VirtualUser")
 
 local env = (function()
 	local ok, g = pcall(getgenv)
@@ -56,6 +66,14 @@ end
 --------------------------------------------------------------------------------
 -- Executor helpers
 --------------------------------------------------------------------------------
+local CAP = {
+	hooks   = type(hookmetamethod) == "function" and type(getnamecallmethod) == "function" and type(checkcaller) == "function",
+	drawing = type(Drawing) == "table" and type(Drawing.new) == "function",
+	click   = type(mouse1press) == "function" and type(mouse1release) == "function",
+	moveRel = type(mousemoverel) == "function",
+	files   = type(writefile) == "function" and type(readfile) == "function" and type(isfile) == "function",
+}
+
 local function httpGet(url)
 	local ok, res = pcall(function() return game:HttpGet(url, true) end)
 	if not ok then
@@ -207,21 +225,51 @@ end
 --------------------------------------------------------------------------------
 -- UI library: notifications only
 --------------------------------------------------------------------------------
+-- libraryState: "pending" while the download/compile is in flight, "ready" once UI.Library is a real
+-- table, "failed" if it never came up. bootBody() below blocks on this instead of racing it.
 local UI = { Library = nil }
+local libraryState = "pending"
 
 local function loadLibrary()
+	libraryState = "pending"
 	if type(loadstring) ~= "function" then
 		log("loadstring is missing in this executor: the loader cannot run.")
+		libraryState = "failed"
 		return
 	end
 	local src = httpGet(LIB_URL)
-	if not src then return end
+	if not src then
+		libraryState = "failed"
+		return
+	end
 	local fn = loadstring(src)
-	if type(fn) ~= "function" then return end
+	if type(fn) ~= "function" then
+		libraryState = "failed"
+		return
+	end
 	local ok, lib = pcall(fn)
-	if not ok or type(lib) ~= "table" then return end
+	if not ok or type(lib) ~= "table" then
+		libraryState = "failed"
+		return
+	end
 	UI.Library = lib
 	pcall(function() lib.NotifyOnError = true end)
+	libraryState = "ready"
+end
+
+-- Blocks the caller (always run this from inside a task.spawn) until loadLibrary() has finished one way
+-- or the other, retrying once if the first attempt failed. Returns true only when UI.Library is usable.
+local function waitForLibrary()
+	local waited = 0
+	while libraryState == "pending" and waited < 15 do
+		task.wait(0.1)
+		waited += 0.1
+	end
+	if libraryState ~= "ready" then
+		log("UI library not ready after waiting (" .. libraryState .. "), retrying once.")
+		loadLibrary() -- loadLibrary is synchronous itself; this blocks until the retry is done too
+	end
+	return libraryState == "ready" and type(UI.Library) == "table"
 end
 
 local function notify(title, text)
@@ -280,12 +328,21 @@ local function requestLink()
 	end)
 end
 
+-- Fetches and runs the real tool body. Only called once the license is confirmed valid.
+-- The library load is awaited here (not raced) so CTX.Library is always a real table before the body
+-- chunk's first line runs.
 local function bootBody()
 	notify("VXNQR", "License accepted, loading the script.")
 	pcall(function() if keyGui then keyGui:Destroy() end end)
 	keyGui, keyWindow = nil, nil
 
 	task.spawn(function()
+		if not waitForLibrary() then
+			notify("VXNQR", "UI library never loaded (GitHub fetch or compile failed), cannot start the tool body.")
+			log("UI library unavailable, aborting bootBody.")
+			return
+		end
+
 		local count = tonumber((httpGet(API .. "/api/body?part=0") or ""):match("%d+") or "") or 0
 		local first = httpGet(API .. "/api/body?part=1")
 		if not first or #first < 40 then
@@ -307,12 +364,13 @@ local function bootBody()
 		log(("body: %d part(s), %d chars, head %q"):format(#parts, #text, text:sub(1, 30)))
 
 		-- The body is a separate chunk: it cannot see any of this file's locals, so hand it what it
-		-- needs through the shared env. Without this the body dies on the first service or `notify`.
+		-- needs through the shared env. Library is guaranteed non-nil here because waitForLibrary()
+		-- above returned true before this point was reached.
 		env.VXNQR_CTX = {
 			Players = Players, RunService = RunService, UserInputService = UserInputService,
 			Workspace = Workspace, Lighting = Lighting, HttpService = HttpService,
 			VirtualUser = VirtualUser, Player = LocalPlayer, CAP = CAP,
-			Library = UI.Library, libUrl = LIB_URL, notify = notify, T = T, O = O,
+			Library = UI.Library, libUrl = LIB_URL, notify = notify,
 			copyLink = copyLink, createKeyWindow = openKeyWindow, clearLicense = clearLicense,
 			license = LICENSE, api = API, install = INSTALL_URL, panel = PANEL, discord = DISCORD_URL,
 		}
